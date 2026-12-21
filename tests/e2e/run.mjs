@@ -679,6 +679,33 @@ async function main() {
     }
   });
 
+  await test("typing an end date on a keyboard saves the finished date only, never a half-typed year", async () => {
+    await go("/");
+    const town = (await api("GET", "/api/towns")).json.find((t) => t.townName === "Danbury");
+    const vehicle = (await api("GET", "/api/profiles")).json[0];
+    const permit = (await api("POST", "/api/permits", { profileId: vehicle.id, townId: town.id, permitType: "seasonal", status: "approved" })).json;
+    const desktop = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "en-US", storageState: await context.storageState() });
+    const desktopPage = await desktop.newPage();
+    const sent = [];
+    desktopPage.on("request", (request) => {
+      if (request.method() === "PATCH") sent.push(request.postData());
+    });
+    try {
+      await desktopPage.goto(`${BASE}/permits/${permit.id}`, { waitUntil: "networkidle" });
+      await desktopPage.getByTestId("input-expiry-date").focus();
+      await desktopPage.keyboard.type("03152028", { delay: 120 });
+      await desktopPage.waitForTimeout(800);
+      check((await desktopPage.getByTestId("input-expiry-date").inputValue()) === "2028-03-15", `box shows ${await desktopPage.getByTestId("input-expiry-date").inputValue()}`);
+      check((await desktopPage.evaluate(() => document.activeElement?.id)) === "expiryDate", "the date box lost its place while typing");
+      check(sent.length === 1 && sent[0].includes("2028-03-15"), `saves sent: ${sent.join(" ")}`);
+      const saved = (await api("GET", `/api/permits/${permit.id}`)).json.expiryDate;
+      check(saved === "2028-03-15T00:00:00.000Z", `saved ${saved}`);
+    } finally {
+      await desktop.close();
+      await api("DELETE", `/api/permits/${permit.id}`);
+    }
+  });
+
   await test("closing the recommended tool is remembered on another device", async () => {
     // The card was closed earlier in this run. A different browser (no saved browser data) signs in.
     const other = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });

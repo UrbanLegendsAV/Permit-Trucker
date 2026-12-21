@@ -430,6 +430,39 @@ describe("permits", () => {
     assert.equal((await session.del(`/api/profiles/${vehicle.id}`)).status, 204);
   });
 
+  test("dates with an impossible year are refused, real dates are stored as that calendar day", async () => {
+    const { session } = await newUser("dates");
+    const vehicle = (await session.post("/api/profiles", { vehicleType: "truck", vehicleName: "Date Truck" })).json;
+    const town = await firstTown();
+    const permit = (await session.post("/api/permits", { profileId: vehicle.id, townId: town.id, permitType: "yearly", status: "approved" })).json;
+    for (const expiryDate of ["0002-03-15", "0202-03-15", "20288-03-15", "1999-12-31", "not a date"]) {
+      const res = await session.patch(`/api/permits/${permit.id}`, { expiryDate });
+      assert.equal(res.status, 400, `${expiryDate} must be refused`);
+    }
+    const ok = await session.patch(`/api/permits/${permit.id}`, { expiryDate: "2028-02-29" });
+    assert.equal(ok.json.expiryDate, "2028-02-29T00:00:00.000Z");
+    assert.equal((await session.get(`/api/permits/${permit.id}`)).json.expiryDate, "2028-02-29T00:00:00.000Z");
+    const cleared = await session.patch(`/api/permits/${permit.id}`, { expiryDate: null });
+    assert.equal(cleared.json.expiryDate, null);
+    const created = await session.post("/api/permits", { profileId: vehicle.id, townId: town.id, permitType: "temporary", eventDate: "0020-01-01" });
+    assert.equal(created.status, 400);
+  });
+
+  test("another user's permit looks exactly like one that does not exist", async () => {
+    const a = await newUser("pa");
+    const b = await newUser("pb");
+    const vehicle = (await a.session.post("/api/profiles", { vehicleType: "truck", vehicleName: "Mine" })).json;
+    const town = await firstTown();
+    const permit = (await a.session.post("/api/permits", { profileId: vehicle.id, townId: town.id, permitType: "yearly" })).json;
+    for (const [method, body] of [["GET", undefined], ["PATCH", { notes: "x" }], ["DELETE", undefined]] as const) {
+      const theirs = await b.session.request(method, `/api/permits/${permit.id}`, body);
+      const missing = await b.session.request(method, "/api/permits/00000000-0000-0000-0000-000000000000", body);
+      assert.equal(theirs.status, 404);
+      assert.deepEqual(theirs.json, missing.json, "no way to tell that the permit exists");
+    }
+    assert.equal((await a.session.get(`/api/permits/${permit.id}`)).status, 200, "the owner still has it");
+  });
+
   test("another user cannot read, change, download or delete my permit, or use my vehicle", async () => {
     const a = await newUser("pa");
     const b = await newUser("pb");

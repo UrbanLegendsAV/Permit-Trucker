@@ -29,6 +29,7 @@ import {
   feeFor,
   formatDate,
   hasTownList,
+  isPlausibleDate,
   localToday,
   toDateInput,
   type PermitKind,
@@ -46,6 +47,8 @@ export default function PermitDetailPage() {
   const [savedNote, setSavedNote] = useState(false);
   // Ticks are kept on the page so quick taps never wait on, or get undone by, the server's answers.
   const [ticks, setTicks] = useState<Record<string, boolean> | null>(null);
+  // What is in the end-date box while the person is still typing or picking.
+  const [expiryInput, setExpiryInput] = useState<string | null>(null);
 
   useEffect(() => {
     if (permit) setNotes(permit.notes ?? "");
@@ -56,7 +59,10 @@ export default function PermitDetailPage() {
       const res = await apiRequest("PATCH", `/api/permits/${id}`, changes);
       return (await res.json()) as Permit;
     },
-    onError: () => setTicks(null),
+    onError: () => {
+      setTicks(null);
+      setExpiryInput(null);
+    },
     onSuccess: (saved) => {
       queryClient.setQueryData(["/api/permits", id], saved);
       queryClient.invalidateQueries({ queryKey: ["/api/permits"], exact: true });
@@ -239,11 +245,20 @@ export default function PermitDetailPage() {
                   type="date"
                   aria-describedby="expiryDate-hint"
                   className={inputClass}
-                  defaultValue={toDateInput(permit.expiryDate)}
-                  key={toDateInput(permit.expiryDate)}
+                  min="2000-01-01"
+                  max="2100-12-31"
+                  value={expiryInput ?? toDateInput(permit.expiryDate)}
                   onChange={(e) => {
+                    // Saved only once the date is complete. A half-typed year (0002) is kept
+                    // in the box but never sent, and the box keeps its place while typing.
                     const value = e.target.value;
-                    if (value === "" || /^\d{4}-\d{2}-\d{2}$/.test(value)) update.mutate({ expiryDate: value || null, status: "approved" });
+                    setExpiryInput(value);
+                    if ((value === "" || isPlausibleDate(value)) && value !== toDateInput(permit.expiryDate)) {
+                      update.mutate({ expiryDate: value || null, status: "approved" });
+                    }
+                  }}
+                  onBlur={() => {
+                    if (expiryInput !== null && expiryInput !== "" && !isPlausibleDate(expiryInput)) setExpiryInput(null);
                   }}
                   data-testid="input-expiry-date"
                 />
@@ -260,6 +275,7 @@ export default function PermitDetailPage() {
                 confirm="Start renewal"
                 onConfirm={() => {
                   setTicks({});
+                  setExpiryInput(null);
                   update.mutate({ status: "draft", checklistProgress: {}, appliedDate: null, expiryDate: null });
                 }}
                 testId="button-start-renewal"

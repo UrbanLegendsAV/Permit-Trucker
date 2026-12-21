@@ -8,7 +8,7 @@ import { EmptyState, ErrorBlock, Field, InlineError, LoadingBlock, inputClass } 
 import { TownStatus } from "@/components/app/town-status";
 import { apiRequest, errorMessage, queryClient } from "@/lib/queryClient";
 import { usePermitData } from "@/hooks/use-permit-data";
-import { PERMIT_KIND_HELP, PERMIT_KIND_LABEL, type PermitKind, type TownInfo } from "@/lib/permit-helpers";
+import { PERMIT_KIND_HELP, PERMIT_KIND_LABEL, isPlausibleDate, type PermitKind, type TownInfo } from "@/lib/permit-helpers";
 import { cn } from "@/lib/utils";
 import type { Permit } from "@shared/schema";
 
@@ -116,6 +116,7 @@ export default function NewPermitPage() {
     event.preventDefault();
     setLocalError("");
     if (!kind) return setLocalError("Choose the kind of permit.");
+    if (kind === "temporary" && eventDate && !isPlausibleDate(eventDate)) return setLocalError("Check the event date. The year does not look right.");
     create.mutate();
   }
 

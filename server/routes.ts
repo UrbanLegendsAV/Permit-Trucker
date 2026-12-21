@@ -355,7 +355,10 @@ async function saveParsedDataToProfile(profileId: string, parsedData: Record<str
 const optionalDate = z.preprocess((value) => {
   if (value === null || value === undefined || value === "") return null;
   const date = value instanceof Date ? value : new Date(String(value));
-  return isNaN(date.getTime()) ? undefined : date;
+  if (isNaN(date.getTime())) return undefined;
+  // A half-typed or mistyped year (0002, 20288) is refused rather than stored.
+  const year = date.getUTCFullYear();
+  return year < 2000 || year > 2100 ? undefined : date;
 }, z.date().nullable());
 
 const permitWriteSchema = z.object({

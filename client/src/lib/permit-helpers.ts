@@ -114,6 +114,17 @@ export function daysUntil(date: string | Date | null | undefined, now: Date = ne
   return Math.round((thenDay - today) / DAY);
 }
 
+/**
+ * True for a complete yyyy-mm-dd date in a sensible year. While someone types a year on
+ * a keyboard the browser reports half-typed years such as 0002; those must not be saved.
+ */
+export function isPlausibleDate(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  return year >= 2000 && year <= 2100 && !isNaN(new Date(`${value}T00:00:00Z`).getTime());
+}
+
 /** Today's calendar day on this device, as yyyy-mm-dd. */
 export function localToday(now: Date = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, "0");
