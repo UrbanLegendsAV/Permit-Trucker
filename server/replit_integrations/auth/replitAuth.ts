@@ -8,6 +8,7 @@ import memoize from "memoizee";
 import connectPg from "connect-pg-simple";
 import { randomBytes } from "crypto";
 import { authStorage } from "./storage";
+import { insecureCookiesAllowed } from "../../lib/test-switches";
 
 const getOidcConfig = memoize(
   async () => {
@@ -40,12 +41,12 @@ function resolveSessionSecret(): string {
 }
 
 // Cookies are marked Secure in production. ALLOW_INSECURE_COOKIES=1 exists only so the
-// production build can be tested on http://localhost; never set it on a public host.
+// production build can be tested on http://localhost. It is ignored when APP_BASE_URL is
+// an https:// address (see server/lib/test-switches.ts).
 export function sessionCookieOptions() {
-  const insecureOk = process.env.ALLOW_INSECURE_COOKIES === "1";
   return {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production" && !insecureOk,
+    secure: process.env.NODE_ENV === "production" && !insecureCookiesAllowed(),
     sameSite: "lax" as const,
     path: "/",
   };

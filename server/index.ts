@@ -7,6 +7,7 @@ import { runMigrations } from "./db";
 import { installErrorLogCapture, patchConsoleError, installProcessErrorHandlers, logAppError, getErrorLogPath } from "./lib/error-log-service";
 import { startBackgroundJobs } from "./lib/background-jobs-service";
 import { applySecurityMiddleware, jsonBodyLimitFor } from "./lib/security";
+import { testSwitchWarnings } from "./lib/test-switches";
 
 installErrorLogCapture();
 patchConsoleError();
@@ -45,11 +46,9 @@ function validateEnvironment() {
     console.error("[ENV] SESSION_SECRET must be set (16+ random characters) in production. The server will not start without it.");
     process.exit(1);
   }
-  if (process.env.NODE_ENV === "production" && process.env.ALLOW_INSECURE_COOKIES === "1") {
-    console.warn("[ENV] ALLOW_INSECURE_COOKIES=1: sign-in cookies are not marked Secure. Only use this for local testing.");
-  }
-  if (process.env.NODE_ENV === "production" && process.env.EMAIL_OUTBOX_FILE) {
-    console.warn("[ENV] EMAIL_OUTBOX_FILE is set: emails are written to a file and NOT sent. Only use this for testing.");
+  for (const warning of testSwitchWarnings()) console.warn(warning);
+  if (process.env.NODE_ENV === "production" && process.env.SENDGRID_API_KEY && !process.env.APP_BASE_URL?.trim()) {
+    console.warn("[ENV] APP_BASE_URL is not set, so password reset emails are switched off (their link would point at localhost).");
   }
 }
 

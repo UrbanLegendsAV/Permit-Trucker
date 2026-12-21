@@ -1,6 +1,7 @@
 import type { Express, NextFunction, Request, Response } from "express";
 import helmet from "helmet";
 import compression from "compression";
+import { insecureCookiesAllowed } from "./test-switches";
 import { trustProxySetting } from "../replit_integrations/auth/replitAuth";
 
 // Routes that receive a document as base64 inside JSON.
@@ -85,7 +86,7 @@ export function applySecurityMiddleware(app: Express) {
         : false,
       crossOriginEmbedderPolicy: false,
       // Only tell browsers to insist on HTTPS when cookies are Secure too.
-      strictTransportSecurity: isProd && process.env.ALLOW_INSECURE_COOKIES !== "1",
+      strictTransportSecurity: isProd && !insecureCookiesAllowed(),
       referrerPolicy: { policy: "strict-origin-when-cross-origin" },
     })
   );

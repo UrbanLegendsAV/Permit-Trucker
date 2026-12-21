@@ -2,6 +2,7 @@
 // Run by script/run-tests.sh after the main API tests, against STARTUP_DATABASE_URL.
 import { test, describe, before } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import bcrypt from "bcrypt";
 import { DB_URL, call, resetDatabase, runToExit, sql, startServer } from "./server";
 
@@ -164,6 +165,33 @@ describe("host settings", () => {
       assert.match(https.setCookie.join(";"), /HttpOnly/);
       const page = await fetch(server.base + "/");
       assert.ok(page.headers.get("strict-transport-security"), "HSTS is sent");
+    } finally {
+      await server.stop();
+    }
+  });
+
+  test("test-only switches are ignored on an https site, and reset email is off without APP_BASE_URL", async () => {
+    const outbox = `/tmp/permitpilot-startup-outbox-${process.pid}.jsonl`;
+    let server = await startServer({ APP_BASE_URL: "https://permits.example", ALLOW_INSECURE_COOKIES: "1", EMAIL_OUTBOX_FILE: outbox });
+    try {
+      assert.match(server.log(), /ALLOW_INSECURE_COOKIES=1 is IGNORED/);
+      assert.match(server.log(), /EMAIL_OUTBOX_FILE is IGNORED/);
+      const body = { email: "switch@example.com", password: "a perfectly fine password" };
+      const plain = await call(server.base, "POST", "/api/auth/register", body);
+      assert.equal(plain.sessionCookie, undefined, "cookies stay Secure, so none is set over plain http");
+      const https = await call(server.base, "POST", "/api/auth/login", body, { "X-Forwarded-Proto": "https" });
+      assert.match(https.setCookie.join(";"), /Secure/);
+      assert.ok((await fetch(server.base + "/")).headers.get("strict-transport-security"));
+      const forgot = await call(server.base, "POST", "/api/auth/forgot-password", { email: body.email });
+      assert.equal(forgot.status, 503, "the outbox file is not used, and no mail service is set");
+      assert.equal(fs.existsSync(outbox), false, "nothing was written to the outbox file");
+    } finally {
+      await server.stop();
+    }
+    server = await startServer({ SENDGRID_API_KEY: "placeholder-not-a-key", EMAIL_FROM: "noreply@example.com", APP_BASE_URL: undefined });
+    try {
+      const options = await call(server.base, "GET", "/api/auth/options");
+      assert.equal(options.json.passwordResetByEmail, false, "no reset emails without the site's public address");
     } finally {
       await server.stop();
     }

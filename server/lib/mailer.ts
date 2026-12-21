@@ -1,4 +1,5 @@
 import fs from "fs";
+import { emailOutboxFile } from "./test-switches";
 
 export interface OutgoingEmail {
   to: string;
@@ -13,17 +14,20 @@ function getFromAddress(): string | null {
 /**
  * How account emails (password reset) leave the server:
  *  - EMAIL_OUTBOX_FILE set  -> appended to that file as JSON lines, nothing is sent.
- *    Used by the automated tests and for local development.
+ *    Used by the automated tests and for local development. Ignored on an https:// site.
  *  - SENDGRID_API_KEY + EMAIL_FROM set -> sent through SendGrid.
  *  - otherwise -> not sent; isEmailConfigured() is false and callers say so.
  */
 export function isEmailConfigured(): boolean {
-  if (process.env.EMAIL_OUTBOX_FILE) return true;
+  if (emailOutboxFile()) return true;
+  // A reset email needs the site's public address for its link. Without APP_BASE_URL the
+  // link would point at localhost, so in production email counts as not set up.
+  if (process.env.NODE_ENV === "production" && !process.env.APP_BASE_URL?.trim()) return false;
   return Boolean(process.env.SENDGRID_API_KEY && getFromAddress());
 }
 
 export async function sendEmail(message: OutgoingEmail): Promise<boolean> {
-  const outbox = process.env.EMAIL_OUTBOX_FILE;
+  const outbox = emailOutboxFile();
   if (outbox) {
     fs.appendFileSync(outbox, JSON.stringify({ ...message, at: new Date().toISOString() }) + "\n");
     return true;

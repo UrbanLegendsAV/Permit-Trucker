@@ -555,8 +555,9 @@ export async function registerRoutes(
       const result = await handleStripeWebhookEvent(event);
       res.json({ received: true, result });
     } catch (error: any) {
-      console.error("Stripe webhook error:", error);
-      res.status(400).json({ message: error.message || "Invalid Stripe webhook" });
+      console.error("Stripe webhook error:", error?.message || error);
+      // The reason is logged, not sent: it would tell a stranger how billing is set up.
+      res.status(400).json({ message: "Invalid webhook" });
     }
   });
 
