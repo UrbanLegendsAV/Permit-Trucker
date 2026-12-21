@@ -1,38 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import type { User } from "@shared/models/auth";
-
-async function fetchUser(): Promise<User | null> {
-  const response = await fetch("/api/auth/user", {
-    credentials: "include",
-  });
-
-  if (response.status === 401) {
-    return null;
-  }
-
-  if (!response.ok) {
-    throw new Error(`${response.status}: ${response.statusText}`);
-  }
-
-  return response.json();
-}
-
-async function logout(): Promise<void> {
-  // Try email logout first
-  try {
-    const response = await fetch("/api/auth/logout", {
-      method: "POST",
-      credentials: "include",
-    });
-    if (response.ok) {
-      window.location.href = "/";
-      return;
-    }
-  } catch {
-    // Fall back to OIDC logout
-  }
-  window.location.href = "/api/logout";
-}
+import { apiRequest } from "@/lib/queryClient";
 
 interface LoginCredentials {
   email: string;
@@ -44,72 +12,53 @@ interface RegisterCredentials extends LoginCredentials {
   lastName?: string;
 }
 
-async function login(credentials: LoginCredentials): Promise<User> {
-  const response = await fetch("/api/auth/login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify(credentials),
-  });
-
-  if (!response.ok) {
-    const error = await response.json();
-    throw new Error(error.message || "Login failed");
-  }
-
-  const data = await response.json();
-  return data.user;
+/** Only allow going back to a page inside this app after sign-in. */
+export function safeNextPath(raw: string | null): string {
+  if (!raw) return "/";
+  if (!raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\") || raw.includes("://")) return "/";
+  return raw;
 }
 
-async function register(credentials: RegisterCredentials): Promise<User> {
-  const response = await fetch("/api/auth/register", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify(credentials),
-  });
-
-  if (!response.ok) {
-    const error = await response.json();
-    throw new Error(error.message || "Registration failed");
-  }
-
-  const data = await response.json();
-  return data.user;
+function goNext() {
+  const next = new URLSearchParams(window.location.search).get("next");
+  window.location.assign(safeNextPath(next));
 }
 
 export function useAuth() {
   const queryClient = useQueryClient();
   const { data: user, isLoading } = useQuery<User | null>({
-    queryKey: ["/api/auth/user"],
-    queryFn: fetchUser,
-    retry: false,
-    staleTime: 1000 * 60 * 5, // 5 minutes
+    queryKey: ["/api/auth/session"],
+    queryFn: async () => {
+      const res = await apiRequest("GET", "/api/auth/session");
+      return ((await res.json()).user ?? null) as User | null;
+    },
+    staleTime: 1000 * 60 * 5,
   });
 
   const logoutMutation = useMutation({
-    mutationFn: logout,
-    onSuccess: () => {
-      queryClient.setQueryData(["/api/auth/user"], null);
+    mutationFn: async () => {
+      await apiRequest("POST", "/api/auth/logout");
+    },
+    onSettled: () => {
+      queryClient.clear();
+      window.location.assign("/");
     },
   });
 
   const loginMutation = useMutation({
-    mutationFn: login,
-    onSuccess: (user) => {
-      queryClient.setQueryData(["/api/auth/user"], user);
-      const next = new URLSearchParams(window.location.search).get("next");
-      window.location.href = next || "/";
+    mutationFn: async (credentials: LoginCredentials) => {
+      const res = await apiRequest("POST", "/api/auth/login", credentials);
+      return (await res.json()).user as User;
     },
+    onSuccess: goNext,
   });
 
   const registerMutation = useMutation({
-    mutationFn: register,
-    onSuccess: (user) => {
-      queryClient.setQueryData(["/api/auth/user"], user);
-      const next = new URLSearchParams(window.location.search).get("next");
-      window.location.href = next || "/";
+    mutationFn: async (credentials: RegisterCredentials) => {
+      const res = await apiRequest("POST", "/api/auth/register", credentials);
+      return (await res.json()).user as User;
     },
+    onSuccess: goNext,
   });
 
   return {

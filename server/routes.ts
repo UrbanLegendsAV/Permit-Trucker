@@ -619,6 +619,9 @@ export async function registerRoutes(
       features: getFeatureFlags(),
       supportEmail: process.env.SUPPORT_EMAIL || null,
       replitSignIn: Boolean(process.env.REPL_ID),
+      // Set LEGAL_TEXT_REVIEWED=true once the owner (and ideally a lawyer) has approved the
+      // privacy policy and terms. Until then those pages carry a "draft" notice.
+      legalReviewed: process.env.LEGAL_TEXT_REVIEWED === "true",
     });
   });
 
@@ -1603,7 +1606,12 @@ ${prompt}`;
       }
       
       const permit = await storage.createPermit(parsed.data);
-      
+
+      // Badges are switched off unless FEATURE_BADGES is on.
+      if (!getFeatureFlags().badges) {
+        return res.status(201).json(permit);
+      }
+
       const existingBadges = await storage.getBadges(userId);
       
       if (permit.isPioneer && permit.townId) {

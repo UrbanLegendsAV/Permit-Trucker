@@ -19,6 +19,8 @@ export function getTownVerification(town: Pick<Town, "officialSourceUrl" | "offi
   };
 }
 
+const PLACEHOLDER_NOTE = "Verify requirements with health district";
+
 /**
  * What the public API sends for a town. Internal crawler fields are left out, and a
  * `verification` block says whether the information has a recorded official source.
@@ -32,7 +34,11 @@ export function withVerification<T extends Town>(town: T) {
     coverageConfidence: _confidence,
     ...rest
   } = town;
-  return { ...rest, verification: getTownVerification(town) };
+  const notes = (town.requirementsJson as { notes?: string[] } | null)?.notes ?? [];
+  // Towns created by the bulk list all share the same stand-in fee and document flags.
+  // They are not researched, so the app must not show them as this town's rules.
+  const placeholderData = notes.includes(PLACEHOLDER_NOTE);
+  return { ...rest, placeholderData, verification: getTownVerification(town) };
 }
 
 export type TownWithVerification = ReturnType<typeof withVerification>;

@@ -15,6 +15,8 @@ export TEST_BASE_URL="http://localhost:${PORT}"
 export OWNER_EMAIL="owner.$(date +%s)@example.com"
 export OWNER_PASSWORD="$(node -e "console.log(require('crypto').randomBytes(18).toString('base64url'))")"
 export EMAIL_OUTBOX_FILE="${WORK}/outbox.jsonl"
+# Use a system Chromium when one is provided (set CHROMIUM_PATH yourself to override).
+if [ -z "${CHROMIUM_PATH:-}" ] && [ -x /opt/pw-browsers/chromium ]; then export CHROMIUM_PATH=/opt/pw-browsers/chromium; fi
 : > "$EMAIL_OUTBOX_FILE"
 
 echo "== reset scratch database"

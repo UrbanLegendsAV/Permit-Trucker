@@ -101,6 +101,21 @@ export function registerAuthRoutes(app: Express): void {
     });
   });
 
+  // Who is signed in, for the web app's first load. Answers 200 with `user: null`
+  // for a signed-out visitor, so browsers do not log an error on public pages.
+  app.get("/api/auth/session", (req: any, res, next) => {
+    const signedOut = Object.create(res);
+    signedOut.status = () => ({ json: () => res.json({ user: null }) });
+    isAuthenticatedFlexible(req, signedOut, async () => {
+      try {
+        const user = req.user?.id ? await authStorage.getUser(req.user.id) : null;
+        res.json({ user: user ? serializeUser(user) : null });
+      } catch (error) {
+        next(error);
+      }
+    });
+  });
+
   // Get current authenticated user (supports both OIDC and email auth)
   app.get("/api/auth/user", isAuthenticatedFlexible, async (req: any, res) => {
     try {

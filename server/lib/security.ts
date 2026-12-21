@@ -1,5 +1,6 @@
 import type { Express, NextFunction, Request, Response } from "express";
 import helmet from "helmet";
+import compression from "compression";
 
 // Routes that receive a document as base64 inside JSON.
 const LARGE_BODY_PATTERNS: RegExp[] = [
@@ -49,6 +50,8 @@ export function rejectCrossSiteWrites(req: Request, res: Response, next: NextFun
 export function applySecurityMiddleware(app: Express) {
   app.disable("x-powered-by");
   app.set("trust proxy", 1);
+  // Smaller downloads on phone connections.
+  app.use(compression());
 
   const isProd = process.env.NODE_ENV === "production";
   app.use(
