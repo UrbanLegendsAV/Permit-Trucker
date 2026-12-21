@@ -77,9 +77,12 @@ async function runTownCoverage(limit: number) {
 }
 
 export function startBackgroundJobs() {
-  const jobsEnabled = process.env.ENABLE_BACKGROUND_JOBS !== "false";
+  // Off by default. The crawlers browse outside websites, call paid AI services and
+  // write what they find into the database without review, so they only run when the
+  // owner turns them on with ENABLE_BACKGROUND_JOBS=true.
+  const jobsEnabled = process.env.ENABLE_BACKGROUND_JOBS === "true";
   if (!jobsEnabled) {
-    console.log("[BackgroundJobs] Disabled via ENABLE_BACKGROUND_JOBS=false");
+    console.log("[BackgroundJobs] Off. Set ENABLE_BACKGROUND_JOBS=true to turn the crawlers on.");
     return;
   }
 

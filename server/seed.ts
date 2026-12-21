@@ -3,44 +3,85 @@ import { towns, configs, profiles, publicProfiles, reviews, foodTrucks } from "@
 import { users } from "@shared/models/auth";
 import { runFullCTSeed } from "./seed-ct-towns";
 import bcrypt from "bcrypt";
-import { eq } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { authStorage } from "./replit_integrations/auth/storage";
 
-// Seed the default user for email/password login
-async function seedDefaultUser() {
-  const email = "23luis.leite@gmail.com";
-  const password = "Permittracker2025!";
-  
+const STAFF_RENEWAL_KEY = "staff_passwords_renewed_v1";
+
+/**
+ * One-time safety step when an older install is upgraded.
+ *
+ * Earlier versions of this app created the owner account with a password that was
+ * written in the code, and had no way to change a password. Any staff password that
+ * exists before this step has run may therefore be publicly known. The first time this
+ * version starts, every staff (owner or admin) password is retired:
+ *  - the OWNER_EMAIL account gets OWNER_PASSWORD, when that is set (12+ characters);
+ *  - any other staff account has its password removed and must use "Forgot your
+ *    password" or script/set-password.ts before it can sign in again.
+ * All of those accounts are signed out. Ordinary accounts are not touched. A marker in
+ * the settings table makes sure this runs once only.
+ */
+export async function retireOldStaffPasswords(): Promise<number> {
+  const [done] = await db.select().from(configs).where(eq(configs.key, STAFF_RENEWAL_KEY));
+  if (done) return 0;
+
+  const staff = await db
+    .select()
+    .from(users)
+    .where(and(inArray(users.role, ["owner", "admin"]), isNotNull(users.passwordHash)));
+  const ownerEmail = process.env.OWNER_EMAIL?.trim().toLowerCase();
+  const ownerPassword = process.env.OWNER_PASSWORD;
+  for (const account of staff) {
+    const isConfiguredOwner = Boolean(ownerEmail && account.email?.toLowerCase() === ownerEmail);
+    if (isConfiguredOwner && ownerPassword && ownerPassword.length >= 12) {
+      await authStorage.setPassword(account.id, await bcrypt.hash(ownerPassword, 12));
+      console.warn("[seed] Upgrade: the OWNER_EMAIL account now uses OWNER_PASSWORD. Its old password no longer works.");
+    } else {
+      await db.update(users).set({ passwordHash: null, updatedAt: new Date() }).where(eq(users.id, account.id));
+      console.warn(
+        "[seed] Upgrade: an old staff password was retired because it may be publicly known. " +
+          "That account must use \"Forgot your password\" or script/set-password.ts to sign in again.",
+      );
+    }
+    await authStorage.destroySessionsForUser(account.id);
+  }
+  await db
+    .insert(configs)
+    .values({
+      key: STAFF_RENEWAL_KEY,
+      value: new Date().toISOString(),
+      description: "Internal: when old staff passwords were retired after upgrading. Do not delete.",
+    })
+    .onConflictDoNothing();
+  return staff.length;
+}
+
+// Create (or promote) the owner account from environment settings.
+// OWNER_EMAIL + OWNER_PASSWORD are read from the host's secret settings; nothing is
+// stored in the code. An existing account keeps its password and is only promoted.
+async function ensureOwnerAccount() {
+  const email = process.env.OWNER_EMAIL?.trim().toLowerCase();
+  const password = process.env.OWNER_PASSWORD;
+  if (!email) return;
+
   try {
-    // Check if user already exists
-    const [existingUser] = await db.select().from(users).where(eq(users.email, email));
-    
+    const [existingUser] = await db.select().from(users).where(sql`lower(${users.email}) = ${email}`).orderBy(users.createdAt).limit(1);
     if (existingUser) {
-      // Update password if user exists but doesn't have password
-      if (!existingUser.passwordHash) {
-        const passwordHash = await bcrypt.hash(password, 10);
-        await db.update(users)
-          .set({ passwordHash, authProvider: "email" })
-          .where(eq(users.email, email));
-        console.log(`Updated password for user: ${email}`);
-      } else {
-        console.log(`User ${email} already exists with password`);
+      if (existingUser.role !== "owner") {
+        await db.update(users).set({ role: "owner" }).where(eq(users.id, existingUser.id));
+        console.log("[seed] Owner role granted to the OWNER_EMAIL account");
       }
       return;
     }
-    
-    // Create new user
-    const passwordHash = await bcrypt.hash(password, 10);
-    await db.insert(users).values({
-      email,
-      passwordHash,
-      firstName: "Luis",
-      lastName: "Leite",
-      authProvider: "email",
-      role: "owner",
-    });
-    console.log(`Created default user: ${email}`);
+    if (!password || password.length < 12) {
+      console.warn("[seed] OWNER_EMAIL is set but OWNER_PASSWORD is missing or shorter than 12 characters. Owner account not created.");
+      return;
+    }
+    const passwordHash = await bcrypt.hash(password, 12);
+    await db.insert(users).values({ email, passwordHash, authProvider: "email", role: "owner" });
+    console.log("[seed] Owner account created from OWNER_EMAIL / OWNER_PASSWORD");
   } catch (error) {
-    console.error("Error seeding default user:", error);
+    console.error("Error creating owner account:", error);
   }
 }
 
@@ -518,7 +559,9 @@ export async function seedTowns() {
       }
     }
 
-    // Seed directory listings for CT food trucks (upsert-safe)
+    // Sample directory listings. These describe real businesses with unverified details,
+    // so they are only loaded when SEED_DEMO_DIRECTORY=true (never by default).
+    if (process.env.SEED_DEMO_DIRECTORY === "true") {
     console.log("Seeding CT food truck directory listings...");
 
     const ctDirectoryTrucks = [
@@ -981,11 +1024,12 @@ export async function seedTowns() {
       });
     }
     console.log(`Seeded ${ctFoodTrucks.length} food trucks into directory`);
+    }
 
     await runFullCTSeed();
     
-    // Seed default email/password user
-    await seedDefaultUser();
+    await retireOldStaffPasswords();
+    await ensureOwnerAccount();
   } catch (error) {
     console.error("Error seeding:", error);
   }

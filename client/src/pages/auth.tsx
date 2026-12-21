@@ -1,249 +1,106 @@
 import { useState } from "react";
-import { useAuth } from "@/hooks/use-auth";
+import { Link, useSearch } from "wouter";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Truck, Mail, Lock, User, ArrowLeft, AlertCircle } from "lucide-react";
-import { SiGoogle } from "react-icons/si";
-import { useLocation } from "wouter";
+import { PublicShell } from "@/components/app/shell";
+import { Field, InlineError, inputClass } from "@/components/app/states";
+import { useAuth } from "@/hooks/use-auth";
+import { useConfig } from "@/hooks/use-config";
+import { errorMessage } from "@/lib/queryClient";
 
 export default function AuthPage() {
-  const [, navigate] = useLocation();
-  const { login, register, isLoggingIn, isRegistering, loginError, registerError } = useAuth();
-  
-  const [loginEmail, setLoginEmail] = useState("");
-  const [loginPassword, setLoginPassword] = useState("");
-  const [registerEmail, setRegisterEmail] = useState("");
-  const [registerPassword, setRegisterPassword] = useState("");
-  const [registerFirstName, setRegisterFirstName] = useState("");
-  const [registerLastName, setRegisterLastName] = useState("");
+  const search = useSearch();
+  const params = new URLSearchParams(search);
+  const [mode, setMode] = useState<"login" | "register">(params.get("mode") === "register" ? "register" : "login");
+  const { login, isLoggingIn, loginError, register, isRegistering, registerError } = useAuth();
+  const { config } = useConfig();
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [firstName, setFirstName] = useState("");
+  const [localError, setLocalError] = useState("");
 
-  const handleLogin = (e: React.FormEvent) => {
-    e.preventDefault();
-    login({ email: loginEmail, password: loginPassword });
-  };
+  const isRegister = mode === "register";
+  const busy = isLoggingIn || isRegistering;
+  const serverError = isRegister ? registerError : loginError;
+  const error = localError || (serverError ? errorMessage(serverError) : "");
 
-  const handleRegister = (e: React.FormEvent) => {
-    e.preventDefault();
-    register({ 
-      email: registerEmail, 
-      password: registerPassword,
-      firstName: registerFirstName || undefined,
-      lastName: registerLastName || undefined,
-    });
-  };
+  function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setLocalError("");
+    if (!email.trim()) return setLocalError("Enter your email address.");
+    if (isRegister && password.length < 8) return setLocalError("Choose a password with at least 8 characters.");
+    if (!password) return setLocalError("Enter your password.");
+    if (isRegister) register({ email: email.trim(), password, firstName: firstName.trim() || undefined });
+    else login({ email: email.trim(), password });
+  }
 
-  const handleOAuthLogin = () => {
-    window.location.href = "/api/login";
-  };
+  function switchMode(next: "login" | "register") {
+    setMode(next);
+    setLocalError("");
+  }
 
   return (
-    <div className="min-h-screen bg-background flex flex-col">
-      <header className="p-4 border-b">
-        <Button 
-          variant="ghost" 
-          onClick={() => navigate("/")}
-          data-testid="button-back-home"
-        >
-          <ArrowLeft className="w-4 h-4 mr-2" />
-          Back
+    <PublicShell showSignIn={false}>
+      <h1 className="text-2xl font-bold" data-testid="text-auth-title">
+        {isRegister ? "Create your account" : "Sign in"}
+      </h1>
+      <p className="mt-1 text-muted-foreground">
+        {isRegister ? "Free to use. You only need an email address." : "Welcome back."}
+      </p>
+
+      <form onSubmit={submit} noValidate className="mt-6 space-y-4" aria-describedby={error ? "auth-error" : undefined}>
+        {isRegister && (
+          <Field label="First name (optional)" htmlFor="firstName">
+            <input id="firstName" className={inputClass} autoComplete="given-name" value={firstName} onChange={(e) => setFirstName(e.target.value)} data-testid="input-first-name" />
+          </Field>
+        )}
+        <Field label="Email" htmlFor="email">
+          <input id="email" type="email" inputMode="email" autoCapitalize="none" autoComplete="email" className={inputClass} value={email} onChange={(e) => setEmail(e.target.value)} data-testid="input-email" />
+        </Field>
+        <Field label="Password" htmlFor="password" hint={isRegister ? "At least 8 characters." : undefined}>
+          <input
+            id="password"
+            type="password"
+            autoComplete={isRegister ? "new-password" : "current-password"}
+            aria-describedby={isRegister ? "password-hint" : undefined}
+            className={inputClass}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            data-testid="input-password"
+          />
+        </Field>
+        <InlineError id="auth-error">{error}</InlineError>
+        <Button type="submit" size="tap" className="w-full" disabled={busy} data-testid="button-submit-auth">
+          {busy ? "One moment…" : isRegister ? "Create account" : "Sign in"}
         </Button>
-      </header>
+        {isRegister && (
+          <p className="text-sm text-muted-foreground">
+            By creating an account you agree to the{" "}
+            <Link href="/terms" className="font-medium text-primary underline">Terms</Link> and{" "}
+            <Link href="/privacy" className="font-medium text-primary underline">Privacy Policy</Link>.
+          </p>
+        )}
+      </form>
 
-      <div className="flex-1 flex items-center justify-center p-4">
-        <Card className="w-full max-w-md">
-          <CardHeader className="text-center">
-            <div className="flex justify-center mb-4">
-              <img src="/icon.svg" alt="PermitPilot" className="h-14 w-14" />
-            </div>
-            <CardTitle className="text-2xl font-display">Welcome to PermitPilot</CardTitle>
-            <CardDescription>Your permit copilot for CT food trucks</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <Tabs defaultValue="login" className="w-full">
-              <TabsList className="grid w-full grid-cols-2 mb-6">
-                <TabsTrigger value="login" data-testid="tab-login">Sign In</TabsTrigger>
-                <TabsTrigger value="register" data-testid="tab-register">Register</TabsTrigger>
-              </TabsList>
-
-              <TabsContent value="login">
-                <form onSubmit={handleLogin} className="space-y-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="login-email">Email</Label>
-                    <div className="relative">
-                      <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                      <Input
-                        id="login-email"
-                        type="email"
-                        placeholder="you@example.com"
-                        value={loginEmail}
-                        onChange={(e) => setLoginEmail(e.target.value)}
-                        className="pl-10"
-                        required
-                        data-testid="input-login-email"
-                      />
-                    </div>
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="login-password">Password</Label>
-                    <div className="relative">
-                      <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                      <Input
-                        id="login-password"
-                        type="password"
-                        placeholder="••••••••"
-                        value={loginPassword}
-                        onChange={(e) => setLoginPassword(e.target.value)}
-                        className="pl-10"
-                        required
-                        minLength={8}
-                        data-testid="input-login-password"
-                      />
-                    </div>
-                  </div>
-
-                  {loginError && (
-                    <div className="flex items-center gap-2 text-destructive text-sm" data-testid="login-error">
-                      <AlertCircle className="w-4 h-4" />
-                      {loginError.message}
-                    </div>
-                  )}
-
-                  <Button 
-                    type="submit" 
-                    className="w-full" 
-                    disabled={isLoggingIn}
-                    data-testid="button-login"
-                  >
-                    {isLoggingIn ? "Signing in..." : "Sign In"}
-                  </Button>
-                </form>
-
-                <div className="relative my-6">
-                  <div className="absolute inset-0 flex items-center">
-                    <div className="w-full border-t" />
-                  </div>
-                  <div className="relative flex justify-center text-xs uppercase">
-                    <span className="bg-card px-2 text-muted-foreground">Or continue with</span>
-                  </div>
-                </div>
-
-                <Button 
-                  variant="outline" 
-                  className="w-full" 
-                  onClick={handleOAuthLogin}
-                  data-testid="button-oauth-login"
-                >
-                  <SiGoogle className="w-4 h-4 mr-2" />
-                  Sign in with Google
-                </Button>
-              </TabsContent>
-
-              <TabsContent value="register">
-                <form onSubmit={handleRegister} className="space-y-4">
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      <Label htmlFor="register-first-name">First Name</Label>
-                      <div className="relative">
-                        <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                        <Input
-                          id="register-first-name"
-                          placeholder="John"
-                          value={registerFirstName}
-                          onChange={(e) => setRegisterFirstName(e.target.value)}
-                          className="pl-10"
-                          data-testid="input-register-first-name"
-                        />
-                      </div>
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="register-last-name">Last Name</Label>
-                      <Input
-                        id="register-last-name"
-                        placeholder="Doe"
-                        value={registerLastName}
-                        onChange={(e) => setRegisterLastName(e.target.value)}
-                        data-testid="input-register-last-name"
-                      />
-                    </div>
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="register-email">Email</Label>
-                    <div className="relative">
-                      <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                      <Input
-                        id="register-email"
-                        type="email"
-                        placeholder="you@example.com"
-                        value={registerEmail}
-                        onChange={(e) => setRegisterEmail(e.target.value)}
-                        className="pl-10"
-                        required
-                        data-testid="input-register-email"
-                      />
-                    </div>
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="register-password">Password</Label>
-                    <div className="relative">
-                      <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                      <Input
-                        id="register-password"
-                        type="password"
-                        placeholder="••••••••"
-                        value={registerPassword}
-                        onChange={(e) => setRegisterPassword(e.target.value)}
-                        className="pl-10"
-                        required
-                        minLength={8}
-                        data-testid="input-register-password"
-                      />
-                    </div>
-                    <p className="text-xs text-muted-foreground">Must be at least 8 characters</p>
-                  </div>
-
-                  {registerError && (
-                    <div className="flex items-center gap-2 text-destructive text-sm" data-testid="register-error">
-                      <AlertCircle className="w-4 h-4" />
-                      {registerError.message}
-                    </div>
-                  )}
-
-                  <Button 
-                    type="submit" 
-                    className="w-full" 
-                    disabled={isRegistering}
-                    data-testid="button-register"
-                  >
-                    {isRegistering ? "Creating account..." : "Create Account"}
-                  </Button>
-                </form>
-
-                <div className="relative my-6">
-                  <div className="absolute inset-0 flex items-center">
-                    <div className="w-full border-t" />
-                  </div>
-                  <div className="relative flex justify-center text-xs uppercase">
-                    <span className="bg-card px-2 text-muted-foreground">Or continue with</span>
-                  </div>
-                </div>
-
-                <Button 
-                  variant="outline" 
-                  className="w-full" 
-                  onClick={handleOAuthLogin}
-                  data-testid="button-oauth-register"
-                >
-                  <SiGoogle className="w-4 h-4 mr-2" />
-                  Sign up with Google
-                </Button>
-              </TabsContent>
-            </Tabs>
-          </CardContent>
-        </Card>
+      <div className="mt-4 space-y-1">
+        {!isRegister && (
+          <Link href="/forgot-password" className="flex min-h-12 items-center font-bold text-primary underline" data-testid="link-forgot-password">
+            Forgot your password?
+          </Link>
+        )}
+        <button
+          type="button"
+          className="flex min-h-12 w-full items-center text-left font-bold text-primary underline"
+          onClick={() => switchMode(isRegister ? "login" : "register")}
+          data-testid="button-switch-auth-mode"
+        >
+          {isRegister ? "I already have an account" : "New here? Create an account"}
+        </button>
+        {config.replitSignIn && !isRegister && (
+          <a href="/api/login" className="flex min-h-12 items-center font-bold text-primary underline" data-testid="link-other-sign-in">
+            Sign in the way I used to (Replit account)
+          </a>
+        )}
       </div>
-    </div>
+    </PublicShell>
   );
 }

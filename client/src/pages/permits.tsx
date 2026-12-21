@@ -1,198 +1,110 @@
-import { useEffect, useState } from "react";
-import { Link, useLocation } from "wouter";
-import { useQuery } from "@tanstack/react-query";
-import { useAuth } from "@/hooks/use-auth";
-import { TopHeader } from "@/components/top-header";
-import { MobileNav } from "@/components/mobile-nav";
-import { PermitCard, PermitCardSkeleton } from "@/components/permit-card";
+import { Link } from "wouter";
+import { ChevronRight, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Plus, FileText, Clock, CheckCircle, XCircle, Download } from "lucide-react";
-import type { Permit, Town } from "@shared/schema";
-
-type FilterType = "all" | "active" | "pending" | "expired";
+import { AppShell } from "@/components/app/shell";
+import { EmptyState, ErrorBlock, LoadingBlock } from "@/components/app/states";
+import { ProgressBar, StatusPill } from "@/components/app/permit-bits";
+import { TownStatus } from "@/components/app/town-status";
+import { usePermitData } from "@/hooks/use-permit-data";
+import { PERMIT_KIND_LABEL, checklistProgress, dueText, daysUntil, effectiveStatus, type PermitKind } from "@/lib/permit-helpers";
+import type { Permit } from "@shared/schema";
 
 export default function PermitsPage() {
-  const { isLoading: authLoading, isAuthenticated } = useAuth();
-  const [, setLocation] = useLocation();
-  const [filter, setFilter] = useState<FilterType>("all");
+  const { permits, townsById, isLoading, error, refetch } = usePermitData();
 
-  useEffect(() => {
-    if (!authLoading && !isAuthenticated) {
-      window.location.href = "/auth";
-    }
-  }, [authLoading, isAuthenticated]);
-
-  const { data: permits = [], isLoading: permitsLoading } = useQuery<Permit[]>({
-    queryKey: ["/api/permits"],
-    enabled: isAuthenticated,
-  });
-
-  const { data: towns = [] } = useQuery<Town[]>({
-    queryKey: ["/api/towns"],
-    enabled: isAuthenticated,
-  });
-
-  const getTownForPermit = (permit: Permit) =>
-    towns.find(t => t.id === permit.townId) || null;
-
-  const filteredPermits = permits.filter(permit => {
-    switch (filter) {
-      case "active":
-        return permit.status === "approved";
-      case "pending":
-        return permit.status === "pending" || permit.status === "draft";
-      case "expired":
-        return permit.status === "expired" || permit.status === "rejected";
-      default:
-        return true;
-    }
-  });
-
-  const counts = {
-    all: permits.length,
-    active: permits.filter(p => p.status === "approved").length,
-    pending: permits.filter(p => p.status === "pending" || p.status === "draft").length,
-    expired: permits.filter(p => p.status === "expired" || p.status === "rejected").length,
-  };
-
-  if (authLoading) {
+  if (isLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="animate-pulse text-muted-foreground">Loading...</div>
-      </div>
+      <AppShell title="My permits">
+        <LoadingBlock label="Loading your permits" />
+      </AppShell>
+    );
+  }
+  if (error) {
+    return (
+      <AppShell title="My permits">
+        <ErrorBlock error={error} onRetry={refetch} />
+      </AppShell>
     );
   }
 
+  const groups = new Map<string, Permit[]>();
+  permits.forEach((permit) => {
+    const key = permit.townId ?? "none";
+    groups.set(key, [...(groups.get(key) ?? []), permit]);
+  });
+  const sorted = Array.from(groups.entries()).sort((a, b) =>
+    (townsById.get(a[0])?.townName ?? "").localeCompare(townsById.get(b[0])?.townName ?? ""),
+  );
+
   return (
-    <div className="min-h-screen bg-background pb-20">
-      <TopHeader title="Permits" />
-      
-      <main className="max-w-7xl mx-auto px-4 py-6 space-y-6">
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="font-display text-2xl font-bold">Your Permits</h1>
-            <p className="text-muted-foreground">
-              {permits.length} total permit{permits.length !== 1 ? "s" : ""}
-            </p>
+    <AppShell title="My permits">
+      {permits.length === 0 ? (
+        <EmptyState
+          title="No permits yet"
+          action={
+            <Button asChild size="tap" className="w-full" data-testid="button-add-first-permit">
+              <Link href="/new-permit">Add a permit</Link>
+            </Button>
+          }
+        >
+          Add each town you sell in. You get a checklist for every one.
+        </EmptyState>
+      ) : (
+        <>
+          <div className="space-y-6">
+            {sorted.map(([townId, townPermits]) => {
+              const town = townsById.get(townId);
+              const totals = townPermits.reduce(
+                (sum, permit) => {
+                  const { done, total } = checklistProgress(permit, town);
+                  return { done: sum.done + done, total: sum.total + total };
+                },
+                { done: 0, total: 0 },
+              );
+              return (
+                <section key={townId} aria-labelledby={`town-${townId}`} className="rounded-2xl border bg-card p-4" data-testid={`town-group-${town?.townName ?? "none"}`}>
+                  <h2 id={`town-${townId}`} className="text-xl font-bold">{town?.townName ?? "Town not set"}</h2>
+                  <div className="mt-3">
+                    <ProgressBar done={totals.done} total={totals.total} label={`Checklist for ${town?.townName ?? "this town"}`} />
+                  </div>
+                  <div className="mt-3">
+                    <TownStatus town={town} compact />
+                  </div>
+                  <ul className="mt-3 divide-y">
+                    {townPermits.map((permit) => {
+                      const { done, total } = checklistProgress(permit, town);
+                      const status = effectiveStatus(permit);
+                      const days = daysUntil(permit.expiryDate);
+                      return (
+                        <li key={permit.id}>
+                          <Link href={`/permits/${permit.id}`} className="flex min-h-16 items-center justify-between gap-3 py-3" data-testid={`permit-row-${permit.id}`}>
+                            <span>
+                              <span className="block font-bold">{PERMIT_KIND_LABEL[permit.permitType as PermitKind]}</span>
+                              <span className="mt-1 flex flex-wrap items-center gap-2">
+                                <StatusPill status={status} />
+                                <span className="text-sm text-muted-foreground">
+                                  {days !== null && (status === "approved" || status === "expired") ? dueText(days) : `${done} of ${total} ticked`}
+                                </span>
+                              </span>
+                            </span>
+                            <ChevronRight className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                          </Link>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              );
+            })}
           </div>
-          <Button onClick={() => setLocation("/new-permit")} className="h-11" data-testid="button-new-permit">
-            <Plus className="w-4 h-4 mr-2" />
-            New Permit
+          <Button asChild size="tap" variant="outline" className="mt-6 w-full bg-card" data-testid="button-add-permit">
+            <Link href="/new-permit">
+              <Plus className="h-5 w-5" aria-hidden="true" />
+              Add another permit
+            </Link>
           </Button>
-        </div>
-
-        <div className="flex gap-2 overflow-x-auto pb-2 -mx-4 px-4 scrollbar-hide">
-          <Button
-            variant={filter === "all" ? "default" : "outline"}
-            size="sm"
-            onClick={() => setFilter("all")}
-            className="shrink-0"
-            data-testid="filter-all"
-          >
-            <FileText className="w-4 h-4 mr-2" />
-            All ({counts.all})
-          </Button>
-          <Button
-            variant={filter === "active" ? "default" : "outline"}
-            size="sm"
-            onClick={() => setFilter("active")}
-            className="shrink-0"
-            data-testid="filter-active"
-          >
-            <CheckCircle className="w-4 h-4 mr-2" />
-            Active ({counts.active})
-          </Button>
-          <Button
-            variant={filter === "pending" ? "default" : "outline"}
-            size="sm"
-            onClick={() => setFilter("pending")}
-            className="shrink-0"
-            data-testid="filter-pending"
-          >
-            <Clock className="w-4 h-4 mr-2" />
-            Pending ({counts.pending})
-          </Button>
-          <Button
-            variant={filter === "expired" ? "default" : "outline"}
-            size="sm"
-            onClick={() => setFilter("expired")}
-            className="shrink-0"
-            data-testid="filter-expired"
-          >
-            <XCircle className="w-4 h-4 mr-2" />
-            Expired ({counts.expired})
-          </Button>
-        </div>
-
-        {permitsLoading ? (
-          <div className="space-y-3">
-            <PermitCardSkeleton count={5} />
-          </div>
-        ) : filteredPermits.length === 0 ? (
-          <Card className="p-8 text-center">
-            <FileText className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
-            <h3 className="font-semibold mb-2">
-              {filter === "all" ? "No Permits Yet" : `No ${filter} Permits`}
-            </h3>
-            <p className="text-sm text-muted-foreground mb-4">
-              {filter === "all"
-                ? "Start your first permit application to see it here."
-                : `You don't have any ${filter} permits.`}
-            </p>
-            {filter === "all" && (
-              <Button onClick={() => setLocation("/new-permit")} data-testid="button-start-permit">
-                <Plus className="w-4 h-4 mr-2" />
-                Start Application
-              </Button>
-            )}
-          </Card>
-        ) : (
-          <div className="space-y-3">
-            {filteredPermits.map(permit => (
-              <div key={permit.id} className="relative group">
-                <PermitCard
-                  permit={permit}
-                  town={getTownForPermit(permit)}
-                  onClick={() => setLocation(`/permits/${permit.id}`)}
-                />
-                <button
-                  className="absolute top-3 right-3 opacity-0 group-hover:opacity-100 transition-opacity bg-background border rounded p-1.5 shadow-sm text-muted-foreground hover:text-foreground z-10"
-                  title="Download permit packet"
-                  onClick={async (e) => {
-                    e.stopPropagation();
-                    try {
-                      const response = await fetch(`/api/permits/${permit.id}/download`, { credentials: 'include' });
-                      if (!response.ok) {
-                        const err = await response.json();
-                        alert(err.message || 'No packet generated yet. Open the permit and generate first.');
-                        return;
-                      }
-                      const blob = await response.blob();
-                      const url = window.URL.createObjectURL(blob);
-                      const contentDisposition = response.headers.get('content-disposition') || '';
-                      const filenameMatch = contentDisposition.match(/filename="?([^"]+)"?/);
-                      const filename = filenameMatch?.[1] || 'permit_package.pdf';
-                      const a = document.createElement('a');
-                      a.href = url;
-                      a.download = filename;
-                      a.click();
-                      window.URL.revokeObjectURL(url);
-                    } catch {
-                      alert('Download failed. Please try again.');
-                    }
-                  }}
-                >
-                  <Download className="w-4 h-4" />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </main>
-
-      <MobileNav />
-    </div>
+        </>
+      )}
+    </AppShell>
   );
 }

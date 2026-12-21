@@ -153,8 +153,19 @@ export class DatabaseStorage implements IStorage {
     return updated;
   }
 
+  // Removes a vehicle and the records that only exist for it. Permits are not touched;
+  // the route refuses to delete a vehicle that still has permits.
   async deleteProfile(id: string): Promise<void> {
-    await db.delete(profiles).where(eq(profiles.id, id));
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`DELETE FROM reviews WHERE public_profile_id IN (SELECT id FROM public_profiles WHERE profile_id = ${id})`);
+      await tx.execute(sql`DELETE FROM public_profiles WHERE profile_id = ${id}`);
+      await tx.execute(sql`DELETE FROM data_vaults WHERE profile_id = ${id}`);
+      await tx.execute(sql`DELETE FROM food_suppliers WHERE profile_id = ${id}`);
+      await tx.execute(sql`UPDATE food_trucks SET profile_id = NULL WHERE profile_id = ${id}`);
+      await tx.execute(sql`UPDATE claim_requests SET profile_id = NULL WHERE profile_id = ${id}`);
+      await tx.execute(sql`UPDATE listing_audit_logs SET profile_id = NULL WHERE profile_id = ${id}`);
+      await tx.delete(profiles).where(eq(profiles.id, id));
+    });
   }
 
   async getPermits(userId: string): Promise<Permit[]> {
@@ -181,7 +192,10 @@ export class DatabaseStorage implements IStorage {
   }
 
   async deletePermit(id: string): Promise<void> {
-    await db.delete(permits).where(eq(permits.id, id));
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`DELETE FROM submission_jobs WHERE permit_id = ${id}`);
+      await tx.delete(permits).where(eq(permits.id, id));
+    });
   }
 
   async getTowns(state?: string): Promise<Town[]> {
@@ -204,7 +218,7 @@ export class DatabaseStorage implements IStorage {
   async updateTown(id: string, town: Partial<InsertTown>): Promise<Town | undefined> {
     const [updated] = await db
       .update(towns)
-      .set({ ...town, lastVerified: new Date() } as any)
+      .set({ ...town } as any)
       .where(eq(towns.id, id))
       .returning();
     return updated;
@@ -337,7 +351,10 @@ export class DatabaseStorage implements IStorage {
 
   // Reviews
   async getReviews(publicProfileId: string): Promise<Review[]> {
-    return db.select().from(reviews).where(eq(reviews.publicProfileId, publicProfileId)).orderBy(desc(reviews.createdAt));
+    // Public list: approved reviews only.
+    return db.select().from(reviews)
+      .where(and(eq(reviews.publicProfileId, publicProfileId), eq(reviews.status, "approved")))
+      .orderBy(desc(reviews.createdAt));
   }
 
   async createReview(review: InsertReview): Promise<Review> {

@@ -53,9 +53,14 @@ import multer from "multer";
 import { z } from "zod";
 import fs from "fs";
 import path from "path";
-import { randomUUID } from "crypto";
+import { randomUUID, timingSafeEqual } from "crypto";
+import { getFeatureFlags } from "./lib/features";
+import { withVerification } from "./lib/town-verification";
 
-const multerMemory = multer({ storage: multer.memoryStorage() });
+const multerInbound = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024, files: 10, fieldSize: 2 * 1024 * 1024 },
+});
 
 // Disk storage for image uploads
 const uploadsDir = path.resolve("uploads");
@@ -64,14 +69,17 @@ const multerDisk = multer({
   storage: multer.diskStorage({
     destination: (_req, _file, cb) => cb(null, uploadsDir),
     filename: (_req, file, cb) => {
-      const ext = path.extname(file.originalname) || ".jpg";
-      cb(null, `${randomUUID()}${ext}`);
+      // The extension comes from the detected image type, never from the client's file name.
+      const extByType: Record<string, string> = {
+        "image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp",
+      };
+      cb(null, `${randomUUID()}${extByType[file.mimetype] || ".jpg"}`);
     },
   }),
   limits: { fileSize: 5 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
-    if (file.mimetype.startsWith("image/")) (cb as any)(null, true);
-    else (cb as any)(new Error("Only image files allowed"), false);
+    if (["image/jpeg", "image/png", "image/gif", "image/webp"].includes(file.mimetype)) (cb as any)(null, true);
+    else (cb as any)(Object.assign(new Error("Only JPEG, PNG, GIF or WebP images can be uploaded."), { status: 400 }), false);
   },
 });
 
@@ -342,6 +350,130 @@ async function saveParsedDataToProfile(profileId: string, parsedData: Record<str
   }
 }
 
+// Fields a signed-in owner may change on their own records. Anything else in the
+// request body (userId, ids, timestamps, internal flags) is ignored.
+const optionalDate = z.preprocess((value) => {
+  if (value === null || value === undefined || value === "") return null;
+  const date = value instanceof Date ? value : new Date(String(value));
+  if (isNaN(date.getTime())) return undefined;
+  // A half-typed or mistyped year (0002, 20288) is refused rather than stored.
+  const year = date.getUTCFullYear();
+  return year < 2000 || year > 2100 ? undefined : date;
+}, z.date().nullable());
+
+const permitWriteSchema = z.object({
+  profileId: z.string().max(64).nullable().optional(),
+  townId: z.string().max(64).nullable().optional(),
+  permitType: z.enum(["yearly", "temporary", "seasonal"]),
+  status: z.enum(["draft", "pending", "approved", "expired", "rejected"]).optional(),
+  appliedDate: optionalDate.optional(),
+  expiryDate: optionalDate.optional(),
+  isPioneer: z.boolean().optional(),
+  checklistProgress: z.record(z.boolean()).optional(),
+  signatureData: z.string().max(400_000).nullable().optional(),
+  eventName: z.string().max(200).nullable().optional(),
+  eventDate: optionalDate.optional(),
+  eventEndDate: optionalDate.optional(),
+  eventAddress: z.string().max(500).nullable().optional(),
+  eventCity: z.string().max(100).nullable().optional(),
+  eventHours: z.array(z.object({ start: z.string().max(20), end: z.string().max(20) })).max(14).nullable().optional(),
+  eventContactName: z.string().max(200).nullable().optional(),
+  eventContactPhone: z.string().max(50).nullable().optional(),
+  notes: z.string().max(5000).nullable().optional(),
+});
+const permitUpdateSchema = permitWriteSchema.partial();
+
+const profileUpdateSchema = z.object({
+  vehicleType: z.enum(["truck", "trailer"]).optional(),
+  vehicleName: z.string().trim().min(1).max(100).optional(),
+  vinPlate: z.string().max(50).nullable().optional(),
+  menuType: z.string().max(100).nullable().optional(),
+  hasPropane: z.boolean().optional(),
+  hasQfoCert: z.boolean().optional(),
+  commissaryName: z.string().max(200).nullable().optional(),
+  commissaryAddress: z.string().max(500).nullable().optional(),
+  uploadsJson: z.object({ documents: z.array(z.record(z.unknown())).max(40) }).optional(),
+  extractedData: z.record(z.unknown()).optional(),
+  userOverrides: z.record(z.unknown()).optional(),
+  operationsData: z.record(z.unknown()).optional(),
+});
+
+// Stored documents and data read from them belong to the document features. While
+// FEATURE_AUTOFILL is off, a vehicle can be saved without them and they are left as they are.
+const DOCUMENT_FIELDS = ["uploadsJson", "extractedData", "userOverrides", "operationsData"] as const;
+function withoutDocumentFields(body: unknown): unknown {
+  if (getFeatureFlags().autofill || !body || typeof body !== "object" || Array.isArray(body)) return body;
+  const rest: Record<string, unknown> = { ...(body as Record<string, unknown>) };
+  for (const field of DOCUMENT_FIELDS) delete rest[field];
+  return rest;
+}
+
+// Vault columns a user may type into directly.
+const VAULT_EDITABLE_FIELDS = new Set([
+  "businessName", "tradeName", "ownerName", "ownerTitle", "phone", "altPhone", "email",
+  "mailingStreet", "mailingCity", "mailingState", "mailingZip",
+  "businessStreet", "businessCity", "businessState", "businessZip",
+  "vehicleMake", "vehicleModel", "vehicleYear", "vehicleLicensePlate", "vehicleVin",
+  "waterSupplyType", "propaneDetails", "hotHoldingMethod", "coldHoldingMethod", "sanitizerType",
+  "commissaryName", "commissaryAddress", "commissaryPhone", "commissaryContactName",
+  "prepLocationAddress", "prepLocationDescription", "menuDescription",
+  "foodSuppliers", "electricitySource", "generatorInfo", "wasteWaterDisposal", "handWashingSetup",
+  "truckInteriorDescription", "garbageSetup", "overnightParkingAddress",
+]);
+
+const publicProfileWriteSchema = z.object({
+  isPublic: z.boolean().optional(),
+  businessName: z.string().max(200).nullable().optional(),
+  description: z.string().max(2000).nullable().optional(),
+  phone: z.string().max(50).nullable().optional(),
+  website: z.string().max(300).nullable().optional(),
+  cuisineType: z.string().max(100).nullable().optional(),
+  county: z.string().max(100).nullable().optional(),
+  instagramHandle: z.string().max(100).nullable().optional(),
+  locationLat: z.string().max(40).nullable().optional(),
+  locationLng: z.string().max(40).nullable().optional(),
+  locationAddress: z.string().max(500).nullable().optional(),
+  imageUrl: z.string().max(500).nullable().optional(),
+  menuHighlights: z.unknown().optional(),
+  hours: z.unknown().optional(),
+}).passthrough().transform(({ id: _id, userId: _u, profileId: _p, isVerified: _v, source: _s, claimedByUserId: _c, claimedAt: _ca, createdAt: _cr, updatedAt: _up, ...rest }: any) => rest);
+
+const DIRECTORY_OWNER_FIELDS = [
+  "name", "cuisine", "towns", "website", "email", "phone", "instagramHandle", "tiktokHandle", "facebookHandle",
+  "description", "imageUrl", "menuItems", "homeLat", "homeLng", "offersPrivateCatering", "cateringMinGuests",
+  "cateringMaxGuests", "cateringPricePerPerson", "cateringDescription", "cateringEventTypes",
+  "cateringContactEmail", "cateringContactPhone", "cateringWebsite",
+] as const;
+const DIRECTORY_ADMIN_FIELDS = [...DIRECTORY_OWNER_FIELDS, "status", "optedOut", "verificationScore", "source"] as const;
+
+const townAdminUpdateSchema = z.object({
+  state: z.string().length(2).optional(),
+  county: z.string().max(100).optional(),
+  townName: z.string().max(100).optional(),
+  permitTypes: z.array(z.string().max(30)).max(10).optional(),
+  portalUrl: z.string().max(1000).nullable().optional(),
+  formType: z.enum(["online_portal", "pdf_download", "mail_in"]).optional(),
+  submissionMethod: z.enum(["online_only", "email_dropoff", "mail_dropoff", "in_person", "drop_box"]).nullable().optional(),
+  portalProvider: z.enum(["viewpoint_opengov", "citysquared", "accela", "cityview", "manual_pdf", "other"]).nullable().optional(),
+  portalProviderLabel: z.string().max(100).nullable().optional(),
+  healthDistrictId: z.string().max(64).nullable().optional(),
+  healthDistrictName: z.string().max(200).nullable().optional(),
+  requirementsJson: z.record(z.unknown()).optional(),
+  confidenceScore: z.number().int().min(0).max(100).optional(),
+  officialSourceUrl: z.string().trim().max(1000).nullable().optional(),
+  officialSourceCheckedAt: optionalDate.optional(),
+  officialSourceNote: z.string().max(1000).nullable().optional(),
+});
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || url.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
 // Admin middleware - requires owner or admin role
 const isAdmin = async (req: any, res: Response, next: NextFunction) => {
   if (!req.user?.claims?.sub) {
@@ -426,22 +558,104 @@ export async function registerRoutes(
       const result = await handleStripeWebhookEvent(event);
       res.json({ received: true, result });
     } catch (error: any) {
-      console.error("Stripe webhook error:", error);
-      res.status(400).json({ message: error.message || "Invalid Stripe webhook" });
+      console.error("Stripe webhook error:", error?.message || error);
+      // The reason is logged, not sent: it would tell a stranger how billing is set up.
+      res.status(400).json({ message: "Invalid webhook" });
     }
   });
 
   // Serve uploaded images
+  // Only files this server saved (uuid + image extension) can be requested.
   app.get("/api/uploads/:filename", (req, res) => {
-    const filePath = path.join(uploadsDir, req.params.filename);
-    if (!fs.existsSync(filePath)) return res.status(404).json({ message: "Not found" });
+    const filename = req.params.filename;
+    if (!/^[0-9a-f-]{36}\.(jpg|jpeg|png|gif|webp)$/i.test(filename)) {
+      return res.status(404).json({ message: "Not found" });
+    }
+    const filePath = path.join(uploadsDir, filename);
+    if (path.dirname(filePath) !== uploadsDir || !fs.existsSync(filePath)) {
+      return res.status(404).json({ message: "Not found" });
+    }
+    res.setHeader("X-Content-Type-Options", "nosniff");
     res.sendFile(filePath);
   });
+
+  // Every /api/profiles/:id/... route: the vehicle must belong to the signed-in user.
+  // Missing and not-yours both answer 404 so ids cannot be probed.
+  const requireOwnProfile = async (req: any, res: Response, next: NextFunction) => {
+    try {
+      const userId = getUserId(req);
+      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      const profileId = req.params.id || req.params.profileId;
+      const profile = await storage.getProfile(profileId);
+      if (!profile || profile.userId !== userId) {
+        return res.status(404).json({ message: "Vehicle not found" });
+      }
+      next();
+    } catch (error) {
+      console.error("Error checking vehicle owner:", error);
+      res.status(500).json({ message: "Something went wrong. Please try again." });
+    }
+  };
+  app.use("/api/profiles/:id", isAuthenticated, requireOwnProfile);
+
+  // Switched-off parts of the product do not answer at all (admins can still reach
+  // them to review data before turning a feature on).
+  const featureGate = (feature: "directory" | "badges" | "billing" | "autofill") =>
+    async (req: any, res: Response, next: NextFunction) => {
+      if (getFeatureFlags()[feature]) return next();
+      const userId = getUserId(req);
+      if (userId) {
+        const role = await storage.getUserRole(userId).catch(() => null);
+        if (role === "admin" || role === "owner") return next();
+      }
+      res.status(404).json({ message: "Not found" });
+    };
+  for (const prefix of ["/api/directory", "/api/public-profiles", "/api/my-public-profile", "/api/map-pins", "/api/reviews", "/api/claims"]) {
+    app.use(prefix, featureGate("directory"));
+  }
+  app.use("/api/leaderboard", featureGate("badges"));
+  for (const prefix of ["/api/billing/checkout", "/api/billing/refresh"]) {
+    app.use(prefix, featureGate("billing"));
+  }
+  for (const prefix of ["/api/billing/status", "/api/billing/config"]) {
+    app.use(prefix, featureGate("billing"));
+  }
+  app.use("/api/badges", featureGate("badges"));
+  // Photo upload is only used by directory listings.
+  app.use("/api/upload", featureGate("directory"));
+  for (const prefix of [
+    "/api/documents/parse-gemini", "/api/portal-assist", "/api/portal-credentials", "/api/submissions",
+    "/api/vault", "/api/suppliers", "/api/pdf-templates", "/api/validation", "/api/portal-mappings",
+    "/api/permits/generate", "/api/town-requests",
+  ]) {
+    app.use(prefix, featureGate("autofill"));
+  }
+  // The same switch covers the document, form and packet routes that hang off a vehicle,
+  // a town or a permit.
+  for (const pattern of [
+    /^\/api\/profiles\/[^/]+\/(sync-vault|parse-past-permit|documents|parse-all-documents|parse-document|parsed-data|generate-packet)(?=\/|$)/,
+    /^\/api\/towns\/[^/]+\/(forms|discover-forms)(?=\/|$)/,
+    /^\/api\/permits\/[^/]+\/(validate|download)(?=\/|$)/,
+  ]) {
+    app.use(pattern, featureGate("autofill"));
+  }
 
   // POST /api/upload — upload an image, returns { url }
   app.post("/api/upload", isAuthenticated, multerDisk.single("file"), (req: any, res) => {
     if (!req.file) return res.status(400).json({ message: "No file uploaded" });
     res.json({ url: `/api/uploads/${req.file.filename}` });
+  });
+
+  // Public settings the web app needs before sign-in.
+  app.get("/api/config", (_req, res) => {
+    res.json({
+      features: getFeatureFlags(),
+      supportEmail: process.env.SUPPORT_EMAIL || null,
+      replitSignIn: Boolean(process.env.REPL_ID),
+      // Set LEGAL_TEXT_REVIEWED=true once the owner (and ideally a lawyer) has approved the
+      // privacy policy and terms. Until then those pages carry a "draft" notice.
+      legalReviewed: process.env.LEGAL_TEXT_REVIEWED === "true",
+    });
   });
 
   app.get("/api/profiles", isAuthenticated, async (req: any, res) => {
@@ -473,8 +687,15 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       if (!userId) return res.status(401).json({ message: "Unauthorized" });
-      const data = { ...req.body, userId };
-      const parsed = insertProfileSchema.safeParse(data);
+      const requested = profileUpdateSchema.safeParse(withoutDocumentFields(req.body));
+      if (!requested.success || !requested.data.vehicleType) {
+        return res.status(400).json({ message: "Please choose truck or trailer and give your vehicle a name." });
+      }
+      const existingProfiles = await storage.getProfiles(userId);
+      if (existingProfiles.length >= 20) {
+        return res.status(400).json({ message: "You have reached the limit of 20 vehicles." });
+      }
+      const parsed = insertProfileSchema.safeParse({ ...requested.data, userId });
       
       if (!parsed.success) {
         return res.status(400).json({ message: "Invalid data", errors: parsed.error.errors });
@@ -490,14 +711,20 @@ export async function registerRoutes(
 
   app.patch("/api/profiles/:id", isAuthenticated, async (req, res) => {
     try {
-      const profile = await storage.updateProfile(req.params.id, req.body);
+      const parsed = profileUpdateSchema.safeParse(withoutDocumentFields(req.body));
+      if (!parsed.success) {
+        return res.status(400).json({ message: "Some of those details could not be saved. Please check them and try again." });
+      }
+      const profile = await storage.updateProfile(req.params.id, parsed.data as any);
       if (!profile) {
         return res.status(404).json({ message: "Profile not found" });
       }
       // Keep vault in sync whenever profile data changes (fire-and-forget)
-      syncProfileToVault((req.user as any).id, req.params.id).catch(err =>
-        console.error("syncProfileToVault after PATCH failed:", err)
-      );
+      if (getFeatureFlags().autofill) {
+        syncProfileToVault((req.user as any).id, req.params.id).catch(err =>
+          console.error("syncProfileToVault after PATCH failed:", err)
+        );
+      }
       res.json(profile);
     } catch (error) {
       console.error("Error updating profile:", error);
@@ -596,6 +823,13 @@ export async function registerRoutes(
 
   app.delete("/api/profiles/:id", isAuthenticated, async (req, res) => {
     try {
+      const userId = getUserId(req)!;
+      const permitsForVehicle = (await storage.getPermits(userId)).filter((p) => p.profileId === req.params.id);
+      if (permitsForVehicle.length > 0) {
+        return res.status(409).json({
+          message: `This vehicle has ${permitsForVehicle.length} permit${permitsForVehicle.length === 1 ? "" : "s"}. Delete those permits first, then delete the vehicle.`,
+        });
+      }
       await storage.deleteProfile(req.params.id);
       res.status(204).send();
     } catch (error) {
@@ -1174,7 +1408,7 @@ ${prompt}`;
         return res.status(404).json({ message: "Permit not found" });
       }
       if (permit.userId !== userId) {
-        return res.status(403).json({ message: "Access denied" });
+        return res.status(404).json({ message: "Permit not found" });
       }
       res.json(permit);
     } catch (error) {
@@ -1382,25 +1616,37 @@ ${prompt}`;
         }
       }
       
-      // Convert date strings to Date objects
-      const eventDate = req.body.eventDate ? new Date(req.body.eventDate) : null;
-      const eventEndDate = req.body.eventEndDate ? new Date(req.body.eventEndDate) : null;
-      
-      const data = { 
-        ...req.body, 
-        userId, 
-        appliedDate: new Date(),
-        eventDate: eventDate && !isNaN(eventDate.getTime()) ? eventDate : null,
-        eventEndDate: eventEndDate && !isNaN(eventEndDate.getTime()) ? eventEndDate : null,
-      };
-      const parsed = insertPermitSchema.safeParse(data);
+      const requested = permitWriteSchema.safeParse(req.body);
+      if (!requested.success) {
+        return res.status(400).json({ message: "Please choose a permit type and a town.", errors: requested.error.errors });
+      }
+      if (!requested.data.townId) {
+        return res.status(400).json({ message: "Please choose a town." });
+      }
+      const townForPermit = await storage.getTown(requested.data.townId);
+      if (!townForPermit) {
+        return res.status(400).json({ message: "We could not find that town. Please choose it again." });
+      }
+
+      // A new permit starts as "not sent yet". The date applied is only set when the
+      // owner says they sent it.
+      const parsed = insertPermitSchema.safeParse({
+        ...requested.data,
+        status: requested.data.status ?? "draft",
+        userId,
+      });
       
       if (!parsed.success) {
         return res.status(400).json({ message: "Invalid data", errors: parsed.error.errors });
       }
       
       const permit = await storage.createPermit(parsed.data);
-      
+
+      // Badges are switched off unless FEATURE_BADGES is on.
+      if (!getFeatureFlags().badges) {
+        return res.status(201).json(permit);
+      }
+
       const existingBadges = await storage.getBadges(userId);
       
       if (permit.isPioneer && permit.townId) {
@@ -1505,26 +1751,25 @@ ${prompt}`;
         return res.status(404).json({ message: "Permit not found" });
       }
       if (existingPermit.userId !== userId) {
-        return res.status(403).json({ message: "Access denied" });
+        return res.status(404).json({ message: "Permit not found" });
       }
 
-      const updateData = { ...req.body };
+      const parsedUpdate = permitUpdateSchema.safeParse(req.body);
+      if (!parsedUpdate.success) {
+        return res.status(400).json({ message: "Some of those details could not be saved. Please check the dates and try again." });
+      }
+      const updateData = parsedUpdate.data;
+      if (updateData.profileId) {
+        const profile = await storage.getProfile(updateData.profileId);
+        if (!profile || profile.userId !== userId) {
+          return res.status(403).json({ message: "You can only use your own vehicles." });
+        }
+      }
+      if (updateData.townId && !(await storage.getTown(updateData.townId))) {
+        return res.status(400).json({ message: "We could not find that town." });
+      }
       
-      // Convert date strings to Date objects for timestamp columns
-      if (updateData.eventDate && typeof updateData.eventDate === 'string') {
-        updateData.eventDate = new Date(updateData.eventDate);
-      }
-      if (updateData.eventEndDate && typeof updateData.eventEndDate === 'string') {
-        updateData.eventEndDate = new Date(updateData.eventEndDate);
-      }
-      if (updateData.appliedDate && typeof updateData.appliedDate === 'string') {
-        updateData.appliedDate = new Date(updateData.appliedDate);
-      }
-      if (updateData.expiryDate && typeof updateData.expiryDate === 'string') {
-        updateData.expiryDate = new Date(updateData.expiryDate);
-      }
-      
-      const permit = await storage.updatePermit(req.params.id, updateData);
+      const permit = await storage.updatePermit(req.params.id, updateData as any);
       res.json(permit);
     } catch (error) {
       console.error("Error updating permit:", error);
@@ -1541,7 +1786,7 @@ ${prompt}`;
         return res.status(404).json({ message: "Permit not found" });
       }
       if (permit.userId !== userId) {
-        return res.status(403).json({ message: "Access denied" });
+        return res.status(404).json({ message: "Permit not found" });
       }
       await storage.deletePermit(req.params.id);
       res.status(204).send();
@@ -1578,7 +1823,7 @@ ${prompt}`;
       let forms = await storage.getTownForms(townId);
       
       // Auto-discover forms if none exist and not explicitly disabled
-      if (forms.length === 0 && autoDiscover !== 'false') {
+      if (forms.length === 0 && autoDiscover !== 'false' && getFeatureFlags().autofill) {
         // Check if discovery service is configured
         if (!formDiscoveryService.isConfigured()) {
           console.log(`[Forms] No forms for ${town.townName}, but discovery service not configured (missing GOOGLE_API_KEY)`);
@@ -1638,7 +1883,7 @@ ${prompt}`;
   });
 
   // Fetch PDF from sourceUrl for a form that was discovered but not downloaded
-  app.post("/api/towns/:townId/forms/:formId/fetch-pdf", isAuthenticated, async (req, res) => {
+  app.post("/api/towns/:townId/forms/:formId/fetch-pdf", isAuthenticated, isAdmin, async (req, res) => {
     try {
       const { townId, formId } = req.params;
       const form = await storage.getTownFormById(formId);
@@ -1728,7 +1973,7 @@ ${prompt}`;
   });
 
   // Manual form discovery endpoint
-  app.post("/api/towns/:townId/discover-forms", isAuthenticated, async (req, res) => {
+  app.post("/api/towns/:townId/discover-forms", isAuthenticated, isAdmin, async (req, res) => {
     try {
       const { townId } = req.params;
       const { force } = req.body;
@@ -2721,7 +2966,7 @@ For text fields that require descriptive answers about food safety practices, se
     try {
       const state = req.query.state as string | undefined;
       const towns = await storage.getTowns(state);
-      res.json(towns);
+      res.json(towns.map(withVerification));
     } catch (error) {
       console.error("Error fetching towns:", error);
       res.status(500).json({ message: "Failed to fetch towns" });
@@ -2734,7 +2979,7 @@ For text fields that require descriptive answers about food safety practices, se
       if (!town) {
         return res.status(404).json({ message: "Town not found" });
       }
-      res.json(town);
+      res.json(withVerification(town));
     } catch (error) {
       console.error("Error fetching town:", error);
       res.status(500).json({ message: "Failed to fetch town" });
@@ -2754,7 +2999,7 @@ For text fields that require descriptive answers about food safety practices, se
   app.get("/api/health-districts/:id/towns", async (req, res) => {
     try {
       const towns = await storage.getTownsByDistrict(req.params.id);
-      res.json(towns);
+      res.json(towns.map(withVerification));
     } catch (error) {
       console.error("Error fetching towns by district:", error);
       res.status(500).json({ message: "Failed to fetch towns" });
@@ -2852,7 +3097,9 @@ For text fields that require descriptive answers about food safety practices, se
       const existing = await storage.getPublicProfile(profileId);
       
       if (existing) {
-        const updated = await storage.updatePublicProfile(existing.profileId, req.body);
+        const safeUpdate = publicProfileWriteSchema.safeParse(req.body);
+        if (!safeUpdate.success) return res.status(400).json({ message: "Invalid data" });
+        const updated = await storage.updatePublicProfile(existing.profileId, safeUpdate.data);
         await storage.createListingAuditLog({
           action: "public_profile_updated",
           actorUserId: userId,
@@ -2862,7 +3109,9 @@ For text fields that require descriptive answers about food safety practices, se
         return res.json(updated);
       }
       
-      const data = { ...req.body, userId };
+      const safeCreate = publicProfileWriteSchema.safeParse(req.body);
+      if (!safeCreate.success) return res.status(400).json({ message: "Invalid data" });
+      const data = { ...safeCreate.data, profileId, userId };
       const parsed = insertPublicProfileSchema.safeParse(data);
       
       if (!parsed.success) {
@@ -2898,7 +3147,9 @@ For text fields that require descriptive answers about food safety practices, se
       if (linkedClaim && linkedClaim.status !== "verified" && !isAdminUser) {
         return res.status(403).json({ message: "Your listing is pending verification. Public edits unlock after review." });
       }
-      const profile = await storage.updatePublicProfile(req.params.profileId, req.body);
+      const safePatch = publicProfileWriteSchema.safeParse(req.body);
+      if (!safePatch.success) return res.status(400).json({ message: "Invalid data" });
+      const profile = await storage.updatePublicProfile(req.params.profileId, safePatch.data);
       if (!profile) {
         return res.status(404).json({ message: "Public profile not found" });
       }
@@ -2953,7 +3204,7 @@ For text fields that require descriptive answers about food safety practices, se
   app.get("/api/reviews/:publicProfileId", async (req, res) => {
     try {
       const reviews = await storage.getReviews(req.params.publicProfileId);
-      res.json(reviews);
+      res.json(reviews.map(({ reviewerIp: _ip, ...review }) => review));
     } catch (error) {
       console.error("Error fetching reviews:", error);
       res.status(500).json({ message: "Failed to fetch reviews" });
@@ -2992,8 +3243,9 @@ For text fields that require descriptive answers about food safety practices, se
         return res.status(400).json({ message: "Rating must be between 1 and 5" });
       }
       
-      const review = await storage.createReview(parsed.data);
-      res.status(201).json(review);
+      // Reviews wait for an admin to approve them before they are shown.
+      const review = await storage.createReview({ ...parsed.data, status: "pending" } as any);
+      res.status(201).json({ id: review.id, status: review.status });
     } catch (error) {
       console.error("Error creating review:", error);
       res.status(500).json({ message: "Failed to submit review" });
@@ -3285,11 +3537,22 @@ For text fields that require descriptive answers about food safety practices, se
   // Admin: Update town
   app.patch("/api/admin/towns/:id", isAuthenticated, isAdmin, async (req, res) => {
     try {
-      const town = await storage.updateTown(req.params.id, req.body);
+      const parsed = townAdminUpdateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ message: "Invalid town data", errors: parsed.error.errors });
+      }
+      const update = parsed.data;
+      if (update.officialSourceUrl && !isHttpUrl(update.officialSourceUrl)) {
+        return res.status(400).json({ message: "The source link must start with https:// or http://" });
+      }
+      if (update.portalUrl && !isHttpUrl(update.portalUrl)) {
+        return res.status(400).json({ message: "The town website link must start with https:// or http://" });
+      }
+      const town = await storage.updateTown(req.params.id, update as any);
       if (!town) {
         return res.status(404).json({ message: "Town not found" });
       }
-      res.json(town);
+      res.json(withVerification(town));
     } catch (error) {
       console.error("Error updating town:", error);
       res.status(500).json({ message: "Failed to update town" });
@@ -3686,6 +3949,9 @@ For text fields that require descriptive answers about food safety practices, se
       const { field, value } = req.body as { field: string; value: string };
       if (!field || typeof value !== "string") {
         return res.status(400).json({ message: "field and value are required" });
+      }
+      if (!VAULT_EDITABLE_FIELDS.has(field) || value.length > 5000) {
+        return res.status(400).json({ message: "That detail cannot be changed here." });
       }
       const vault = await storage.getDataVaultByUserId(userId);
       if (!vault) {
@@ -4145,7 +4411,7 @@ For text fields that require descriptive answers about food safety practices, se
     }
   });
 
-  app.post("/api/towns/:townId/forms/:formId/generate-mappings", isAuthenticated, async (req: any, res) => {
+  app.post("/api/towns/:townId/forms/:formId/generate-mappings", isAuthenticated, isAdmin, async (req: any, res) => {
     try {
       const { townId, formId } = req.params;
 
@@ -4341,8 +4607,14 @@ For text fields that require descriptive answers about food safety practices, se
       }
 
       // Strip immutable fields; admins can also set status
-      const { id: _id, slug: _slug, createdAt: _ca, claimedByUserId: _cu, claimedAt: _cat, ...safeBody } = req.body as any;
-      if (!isAdminUser) delete safeBody.status;
+      const allowedFields: readonly string[] = isAdminUser ? DIRECTORY_ADMIN_FIELDS : DIRECTORY_OWNER_FIELDS;
+      const safeBody: Record<string, unknown> = {};
+      for (const key of allowedFields) {
+        if (Object.prototype.hasOwnProperty.call(req.body || {}, key)) safeBody[key] = (req.body as any)[key];
+      }
+      if (Object.keys(safeBody).length === 0) {
+        return res.status(400).json({ message: "Nothing to update." });
+      }
 
       const [updated] = await db.update(foodTrucks).set(safeBody).where(eq(foodTrucks.slug, slug)).returning();
 
@@ -4814,7 +5086,17 @@ For text fields that require descriptive answers about food safety practices, se
        will now route through this webhook automatically
   */
   // PUBLIC — no auth (SendGrid requires a fast 200 response)
-  app.post("/api/email/inbound", multerMemory.any(), async (req, res) => {
+  app.post("/api/email/inbound", async (req, res, next) => {
+    // Off unless INBOUND_EMAIL_TOKEN is set; the mail provider must call
+    // /api/email/inbound?token=<that value>.
+    const expected = process.env.INBOUND_EMAIL_TOKEN;
+    const given = typeof req.query.token === "string" ? req.query.token : "";
+    if (!expected || expected.length < 16 || given.length !== expected.length ||
+        !timingSafeEqual(Buffer.from(given), Buffer.from(expected))) {
+      return res.status(404).json({ message: "Not found" });
+    }
+    next();
+  }, multerInbound.any(), async (req, res) => {
     try {
       // SendGrid posts as multipart/form-data — multer parses it into req.body
       const body = req.body as Record<string, any>;

@@ -93,6 +93,12 @@ export const towns = pgTable("towns", {
     notes: string[];
   }>(),
   lastVerified: timestamp("last_verified"),
+  // Where this town's permit information came from. Filled in by an admin after checking
+  // the town or health district's own website or documents. Until both are set, the app
+  // shows the information with a "not yet verified" note.
+  officialSourceUrl: text("official_source_url"),
+  officialSourceCheckedAt: timestamp("official_source_checked_at"),
+  officialSourceNote: text("official_source_note"),
   confidenceScore: integer("confidence_score").default(50),
   coverageStatus: townCoverageStatusEnum("coverage_status").default("unprocessed"),
   applicationMode: applicationModeEnum("application_mode").default("unknown"),

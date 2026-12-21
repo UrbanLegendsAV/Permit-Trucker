@@ -6,14 +6,16 @@ import { seedTowns } from "./seed";
 import { runMigrations } from "./db";
 import { installErrorLogCapture, patchConsoleError, installProcessErrorHandlers, logAppError, getErrorLogPath } from "./lib/error-log-service";
 import { startBackgroundJobs } from "./lib/background-jobs-service";
+import { applySecurityMiddleware, jsonBodyLimitFor } from "./lib/security";
+import { testSwitchWarnings } from "./lib/test-switches";
 
 installErrorLogCapture();
 patchConsoleError();
 installProcessErrorHandlers();
 
 function validateEnvironment() {
-  const requiredEnvVars = ["GOOGLE_API_KEY"];
-  const optionalEnvVars = ["DATALAB_API_KEY", "STRIPE_SECRET_KEY", "VITE_STRIPE_PUBLISHABLE_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRICE_ID_MONTHLY"];
+  const requiredEnvVars: string[] = [];
+  const optionalEnvVars = ["GOOGLE_API_KEY", "DATALAB_API_KEY", "SENDGRID_API_KEY", "EMAIL_FROM", "APP_BASE_URL"];
   const missing: string[] = [];
   const missingOptional: string[] = [];
   
@@ -38,10 +40,15 @@ function validateEnvironment() {
     console.error("========================================");
   }
   if (missingOptional.length > 0) {
-    console.warn(`[ENV] Optional keys not set: ${missingOptional.join(", ")}. Some features (AI PDF filling) will use fallback methods.`);
+    console.warn(`[ENV] Optional settings not set: ${missingOptional.join(", ")}. The features that need them stay off. See docs/LAUNCH_REPORT.md.`);
   }
-  if (!process.env.SESSION_SECRET) {
-    console.warn("[ENV] SESSION_SECRET not set. Using auto-generated secret. Set this for persistent sessions.");
+  if (process.env.NODE_ENV === "production" && !(process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16)) {
+    console.error("[ENV] SESSION_SECRET must be set (16+ random characters) in production. The server will not start without it.");
+    process.exit(1);
+  }
+  for (const warning of testSwitchWarnings()) console.warn(warning);
+  if (process.env.NODE_ENV === "production" && process.env.SENDGRID_API_KEY && !process.env.APP_BASE_URL?.trim()) {
+    console.warn("[ENV] APP_BASE_URL is not set, so password reset emails are switched off (their link would point at localhost).");
   }
 }
 
@@ -56,16 +63,22 @@ declare module "http" {
   }
 }
 
-app.use(
+applySecurityMiddleware(app);
+
+// Most requests are small JSON. Only the routes that carry a document (as base64)
+// are allowed a larger body.
+const jsonParser = (limit: string) =>
   express.json({
-    limit: '50mb',
+    limit,
     verify: (req, _res, buf) => {
       req.rawBody = buf;
     },
-  }),
-);
+  });
+const smallJson = jsonParser("200kb");
+const largeJson = jsonParser("20mb");
+app.use((req, res, next) => (jsonBodyLimitFor(req.path) === "large" ? largeJson : smallJson)(req, res, next));
 
-app.use(express.urlencoded({ extended: false, limit: '50mb' }));
+app.use(express.urlencoded({ extended: false, limit: "200kb" }));
 
 export function log(message: string, source = "express") {
   const formattedTime = new Date().toLocaleTimeString("en-US", {
@@ -126,7 +139,15 @@ app.use((req, res, next) => {
 
   app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
     const status = err.status || err.statusCode || 500;
-    const message = err.message || "Internal Server Error";
+    // Never send internal error text to the browser for server faults.
+    const message =
+      err.type === "entity.too.large" || status === 413
+        ? "That file is too large. Please use a smaller file."
+        : err.code === "LIMIT_FILE_SIZE"
+          ? "That image is too large. The limit is 5 MB."
+          : status >= 500
+            ? "Something went wrong on our side. Please try again."
+            : err.message || "Request could not be completed.";
 
     logAppError(message, err, {
       source: "express.middleware",
@@ -140,7 +161,13 @@ app.use((req, res, next) => {
       params: req.params,
     });
 
-    res.status(status).json({ message });
+    if (res.headersSent) return;
+    res.status(err.code === "LIMIT_FILE_SIZE" ? 413 : status).json({ message });
+  });
+
+  // Unknown API paths answer with JSON, not the web page.
+  app.use("/api", (_req: Request, res: Response) => {
+    res.status(404).json({ message: "Not found" });
   });
 
   // importantly only setup vite in development and after
