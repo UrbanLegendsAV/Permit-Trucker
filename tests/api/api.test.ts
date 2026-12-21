@@ -122,6 +122,36 @@ describe("accounts", () => {
     assert.equal((await new Session().post("/api/auth/login", { email, password: "another long password" })).status, 200);
   });
 
+  test("changing the password signs out other devices and cancels reset links already sent", async () => {
+    const outbox = process.env.EMAIL_OUTBOX_FILE!;
+    const { session, email } = await newUser("change2");
+    const otherDevice = new Session();
+    assert.equal((await otherDevice.post("/api/auth/login", { email, password: TEST_PASSWORD })).status, 200);
+    await new Session().post("/api/auth/forgot-password", { email });
+    const mail = fs.readFileSync(outbox, "utf8").trim().split("\n").map((l) => JSON.parse(l)).reverse().find((m) => m.to === email);
+    const token = /token=([0-9a-f]+)/.exec(mail.text)?.[1];
+
+    const same = await session.post("/api/auth/change-password", { currentPassword: TEST_PASSWORD, newPassword: TEST_PASSWORD });
+    assert.equal(same.status, 400, "the new password must differ");
+    const changed = await session.post("/api/auth/change-password", { currentPassword: TEST_PASSWORD, newPassword: "another long password" });
+    assert.equal(changed.status, 200);
+
+    assert.equal((await session.get("/api/auth/user")).status, 200, "this device stays signed in");
+    assert.equal((await otherDevice.get("/api/auth/user")).status, 401, "other devices are signed out");
+    const reuse = await new Session().post("/api/auth/reset-password", { token, password: "attacker chosen password" });
+    assert.equal(reuse.status, 400, "a reset link from before the change no longer works");
+  });
+
+  test("passwords that are guessed first are refused", async () => {
+    for (const password of ["password", "12345678", "aaaaaaaaaa", "Password123"]) {
+      const res = await new Session().post("/api/auth/register", { email: uniqueEmail("weak"), password });
+      assert.equal(res.status, 400, password);
+      assert.match(res.json.message, /easy to guess/);
+    }
+    const email = uniqueEmail("selfsame");
+    assert.equal((await new Session().post("/api/auth/register", { email, password: email })).status, 400);
+  });
+
   test("cross-site POST is refused", async () => {
     const { session } = await newUser("csrf");
     const res = await session.post("/api/auth/logout", {}, { Origin: "https://evil.example" });
@@ -166,6 +196,20 @@ describe("signed-out access", () => {
     }
   });
 
+  test("towns listed by health district carry the same verification block and no internal fields", async () => {
+    const town = await firstTown();
+    const res = await new Session().get(`/api/health-districts/${town.healthDistrictId}/towns`);
+    assert.equal(res.status, 200);
+    assert.ok(res.json.length > 0);
+    for (const t of res.json) {
+      assert.equal(typeof t.verification.verified, "boolean");
+      assert.equal(typeof t.placeholderData, "boolean");
+      for (const hidden of ["coverageEvidence", "coverageNotes", "coverageSourceUrls", "coverageAttempts", "coverageConfidence"]) {
+        assert.ok(!(hidden in t), `${hidden} must not be public`);
+      }
+    }
+  });
+
   test("uploaded-file route cannot be used to read server files", async () => {
     for (const path of ["/api/uploads/..%2fpackage.json", "/api/uploads/..%2f..%2fetc%2fpasswd", "/api/uploads/%2e%2e%2f.replit", "/api/uploads/package.json"]) {
       const res = await fetch(BASE_URL + path);
@@ -196,9 +240,23 @@ describe("signed-out access", () => {
       assert.equal((await new Session().post("/api/reviews", { publicProfileId: "x", rating: 5 })).status, 404);
     }
     if (!config.badges) assert.equal((await new Session().get("/api/leaderboard")).status, 404);
+    if (!config.badges) {
+      const { session } = await newUser("badge");
+      assert.equal((await session.get("/api/badges")).status, 404);
+    }
     if (!config.billing) {
       const { session } = await newUser("bill");
       assert.equal((await session.post("/api/billing/checkout")).status, 404);
+      assert.equal((await session.get("/api/billing/status")).status, 404);
+      const publicPrice = await new Session().get("/api/billing/config");
+      assert.equal(publicPrice.status, 404, "no price is published while nothing is charged");
+    }
+    if (!config.directory) {
+      const { session } = await newUser("upl");
+      const form = new FormData();
+      form.append("file", new Blob(["x"], { type: "image/png" }), "x.png");
+      const res = await fetch(BASE_URL + "/api/upload", { method: "POST", body: form, headers: { Cookie: (session as any).cookieHeader() } });
+      assert.equal(res.status, 404, "photo upload is closed with the directory");
     }
   });
 });
@@ -222,23 +280,73 @@ describe("vehicles", () => {
     assert.equal(updated.json.vehicleName, "Taco Two");
     assert.equal(updated.json.userId, me.json.id);
 
-    assert.equal((await session.post(`/api/profiles/${created.json.id}/sync-vault`)).status, 200);
-    const vaultField = await session.patch("/api/vault/field", { field: "userId", value: "attacker" });
-    assert.equal(vaultField.status, 400, "internal vault columns cannot be written");
-    assert.equal((await session.patch("/api/vault/field", { field: "phone", value: "203-555-0100" })).status, 200);
-
     assert.equal((await session.del(`/api/profiles/${created.json.id}`)).status, 204);
     assert.equal((await session.get("/api/profiles")).json.length, 0);
   });
 
-  test("suppliers can be added, listed and removed", async () => {
-    const { session } = await newUser("sup");
-    const add = await session.post("/api/suppliers", { supplierName: "Corner Market", suppliesWhat: "produce" });
-    assert.equal(add.status, 201);
-    const list = await session.get("/api/suppliers");
-    assert.equal(list.status, 200);
-    assert.equal(list.json.length, 1);
-    assert.equal((await session.del(`/api/suppliers/${add.json.id}`)).status, 204);
+  test("document features are closed on the server while they are switched off", async () => {
+    const features = (await new Session().get("/api/config")).json.features;
+    if (features.autofill) return;
+    const { session } = await newUser("docs");
+    const vehicle = (await session.post("/api/profiles", { vehicleType: "truck", vehicleName: "Doc Truck" })).json;
+    const town = await firstTown();
+    const permit = (await session.post("/api/permits", { profileId: vehicle.id, townId: town.id, permitType: "yearly" })).json;
+
+    // A stored document or "read from a document" data cannot be slipped into a vehicle.
+    const doc = { name: "coi.pdf", folder: "coi", url: "data:application/pdf;base64,JVBERi0=" };
+    const patched = await session.patch(`/api/profiles/${vehicle.id}`, {
+      vehicleName: "Doc Truck 2",
+      uploadsJson: { documents: [doc] },
+      extractedData: { a: 1 },
+      userOverrides: { b: 2 },
+      operationsData: { c: 3 },
+    });
+    assert.equal(patched.status, 200);
+    assert.equal(patched.json.vehicleName, "Doc Truck 2");
+    for (const field of ["uploadsJson", "extractedData", "userOverrides", "operationsData"]) {
+      assert.equal(patched.json[field], null, `${field} must not be stored`);
+    }
+    const big = await session.patch(`/api/profiles/${vehicle.id}`, { vehicleName: "x", vinPlate: "y".repeat(300_000) });
+    assert.equal(big.status, 413, "large uploads are not accepted on the vehicle route");
+
+    const closed: Array<[string, string, unknown?]> = [
+      ["POST", `/api/profiles/${vehicle.id}/sync-vault`, {}],
+      ["POST", `/api/profiles/${vehicle.id}/parse-past-permit`, { pdfBase64: "JVBERi0=" }],
+      ["POST", `/api/profiles/${vehicle.id}/parse-all-documents`, {}],
+      ["POST", `/api/profiles/${vehicle.id}/parse-document/0`, {}],
+      ["PATCH", `/api/profiles/${vehicle.id}/parsed-data/edit`, { category: "contact_info", field: "phone", value: "1" }],
+      ["PATCH", `/api/profiles/${vehicle.id}/parsed-data/verify`, {}],
+      ["DELETE", `/api/profiles/${vehicle.id}/documents/0`],
+      ["PATCH", `/api/profiles/${vehicle.id}/documents/0/category`, { category: "coi" }],
+      ["POST", `/api/profiles/${vehicle.id}/generate-packet`, { templateId: "x" }],
+      ["GET", "/api/vault"],
+      ["POST", `/api/vault/sync/${vehicle.id}`, {}],
+      ["PATCH", "/api/vault/field", { field: "phone", value: "203-555-0100" }],
+      ["GET", "/api/suppliers"],
+      ["POST", "/api/suppliers", { supplierName: "Corner Market" }],
+      ["GET", "/api/pdf-templates"],
+      ["GET", `/api/validation/requirements?permitType=yearly&townId=${town.id}`],
+      ["GET", `/api/portal-mappings/${town.id}`],
+      ["GET", `/api/permits/${permit.id}/validate`],
+      ["GET", `/api/permits/${permit.id}/download`],
+      ["POST", `/api/permits/generate/${permit.id}`, {}],
+      ["GET", `/api/towns/${town.id}/forms`],
+      ["POST", `/api/towns/${town.id}/forms/x/generate`, {}],
+      ["POST", `/api/towns/${town.id}/forms/x/analyze-questions`, {}],
+      ["POST", `/api/towns/${town.id}/forms/x/portal-submit`, {}],
+      ["GET", `/api/towns/${town.id}/forms/x/portal-info`],
+      ["POST", "/api/town-requests", { townName: "Faketown", state: "CT", county: "X" }],
+      ["POST", "/api/documents/parse-gemini", {}],
+      ["GET", "/api/portal-credentials"],
+      ["GET", "/api/submissions"],
+    ];
+    for (const [method, path, body] of closed) {
+      const res = await session.request(method, path, body);
+      assert.equal(res.status, 404, `${method} ${path} answered ${res.status}`);
+      assert.doesNotMatch(res.text, /29\.99|API_KEY|Pro is required/, `${method} ${path} leaks internal wording`);
+    }
+    // The town list itself still works.
+    assert.equal((await session.get(`/api/towns/${town.id}`)).status, 200);
   });
 
   test("another user cannot read, change or delete my vehicle", async () => {
@@ -349,7 +457,9 @@ describe("admin", () => {
     ];
     for (const [method, path, body] of calls) {
       const res = await session.request(method, path, body);
-      assert.equal(res.status, 403, `${method} ${path} answered ${res.status}`);
+      // Staff routes say 403; a staff route that also belongs to a switched-off feature says 404.
+      const expected = path.startsWith("/api/admin/") ? [403] : [403, 404];
+      assert.ok(expected.includes(res.status), `${method} ${path} answered ${res.status}`);
     }
     assert.equal((await session.get("/api/me/role")).json.role, "user");
   });

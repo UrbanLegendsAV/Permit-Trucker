@@ -10,6 +10,32 @@ import { getAppBaseUrl, isEmailConfigured, sendEmail } from "../../lib/mailer";
 const BCRYPT_ROUNDS = 12;
 const RESET_TOKEN_TTL_MS = 60 * 60 * 1000; // 1 hour
 
+// The handful of passwords that are tried first by anyone guessing. Not a credential list.
+const TOO_COMMON = new Set([
+  "password", "password1", "password12", "password123", "passw0rd", "12345678", "123456789", "1234567890",
+  "11111111", "00000000", "qwertyui", "qwerty123", "qwertyuiop", "iloveyou", "letmein1", "welcome1",
+  "abc12345", "abcd1234", "admin123", "foodtruck", "permitpilot", "football", "baseball", "sunshine",
+  "princess", "trustno1", "1q2w3e4r", "1qaz2wsx", "changeme",
+]);
+
+/** Plain-language reason a password is too easy to guess, or null when it is acceptable. */
+export function weakPasswordReason(password: string, email?: string): string | null {
+  const lower = password.toLowerCase();
+  if (TOO_COMMON.has(lower) || /^(.)\1+$/.test(password)) {
+    return "That password is too easy to guess. Please choose a different one.";
+  }
+  if (email && (lower === email.toLowerCase() || lower === email.toLowerCase().split("@")[0])) {
+    return "Your password cannot be your email address. Please choose a different one.";
+  }
+  return null;
+}
+
+/** Addresses that get staff access from the host settings (OWNER_EMAIL, ADMIN_EMAILS). */
+export function staffEmailsFromEnv(): Set<string> {
+  const list = [process.env.OWNER_EMAIL ?? "", ...(process.env.ADMIN_EMAILS ?? "").split(",")];
+  return new Set(list.map((e) => e.trim().toLowerCase()).filter(Boolean));
+}
+
 const emailField = z.string().trim().toLowerCase().email("Enter a valid email address").max(254);
 const passwordField = z
   .string()
@@ -65,6 +91,35 @@ const resetLimiter = rateLimit({
   max: numberFromEnv("AUTH_RESET_MAX_PER_HOUR", 5),
   message: { message: "Too many reset requests. Please try again in an hour." },
 });
+
+// Wrong passwords per account, whatever address they come from. This slows guessing that is
+// spread over many connections. It is counted in memory and forgotten after 15 minutes.
+const ACCOUNT_WINDOW_MS = 15 * 60 * 1000;
+const ACCOUNT_MAX_FAILURES = numberFromEnv("AUTH_LOGIN_MAX_PER_ACCOUNT", 20);
+const accountFailures = new Map<string, { count: number; resetAt: number }>();
+
+function accountIsPaused(email: string): boolean {
+  const entry = accountFailures.get(email);
+  if (!entry) return false;
+  if (entry.resetAt <= Date.now()) {
+    accountFailures.delete(email);
+    return false;
+  }
+  return entry.count >= ACCOUNT_MAX_FAILURES;
+}
+
+function noteAccountFailure(email: string): void {
+  const now = Date.now();
+  if (accountFailures.size > 20_000) {
+    accountFailures.forEach((entry, key) => {
+      if (entry.resetAt <= now) accountFailures.delete(key);
+    });
+    if (accountFailures.size > 20_000) accountFailures.clear();
+  }
+  const entry = accountFailures.get(email);
+  if (!entry || entry.resetAt <= now) accountFailures.set(email, { count: 1, resetAt: now + ACCOUNT_WINDOW_MS });
+  else entry.count += 1;
+}
 
 // bcrypt hash of a throwaway string; not a credential. Only used to keep timing even.
 const TIMING_PAD_HASH = "$2b$12$DflNSnHnu8lSgUtiilPRb.L29T.3Fb.khvMEYkrF69D8vCxRONItm";
@@ -139,6 +194,9 @@ export function registerAuthRoutes(app: Express): void {
       }
 
       const { email, password } = parsed.data;
+      if (accountIsPaused(email)) {
+        return res.status(429).json({ message: "Too many sign-in attempts. Please wait 15 minutes and try again." });
+      }
       const user = await authStorage.getUserByEmail(email);
 
       // Compare against a dummy hash when the account does not exist so the response
@@ -146,9 +204,11 @@ export function registerAuthRoutes(app: Express): void {
       const hash = user?.passwordHash || TIMING_PAD_HASH;
       const isValid = await bcrypt.compare(password, hash);
       if (!user || !user.passwordHash || !isValid) {
+        noteAccountFailure(email);
         return res.status(401).json({ message: "That email and password do not match. Please try again." });
       }
 
+      accountFailures.delete(email);
       await startSession(req, user.id);
       res.json({ message: "Signed in", user: serializeUser(user) });
     } catch (error) {
@@ -166,9 +226,15 @@ export function registerAuthRoutes(app: Express): void {
       }
 
       const { email, password, firstName, lastName } = parsed.data;
+      const weak = weakPasswordReason(password, email);
+      if (weak) return res.status(400).json({ message: weak });
 
+      // Sign-up does not prove who owns an address. An address that the host settings
+      // name as staff can therefore never be claimed here; it gets the same answer as
+      // an address that is already taken. Staff accounts are made by the server itself
+      // (OWNER_EMAIL + OWNER_PASSWORD) or with script/set-password.ts --create.
       const existingUser = await authStorage.getUserByEmail(email);
-      if (existingUser) {
+      if (existingUser || staffEmailsFromEnv().has(email)) {
         return res.status(400).json({ message: "An account with this email already exists. Try signing in instead." });
       }
 
@@ -207,8 +273,9 @@ export function registerAuthRoutes(app: Express): void {
         const token = randomBytes(32).toString("hex");
         await authStorage.createPasswordResetToken(user.id, hashToken(token), new Date(Date.now() + RESET_TOKEN_TTL_MS));
         const link = `${getAppBaseUrl()}/reset-password?token=${token}`;
-        await sendEmail({
-          to: parsed.data.email,
+        // Not awaited: the answer must take the same time whether or not the account exists.
+        void sendEmail({
+          to: user.email ?? parsed.data.email,
           subject: "Reset your PermitPilot password",
           text: [
             "Someone asked to reset the password for your PermitPilot account.",
@@ -217,7 +284,7 @@ export function registerAuthRoutes(app: Express): void {
             "",
             "If you did not ask for this, you can ignore this email. Your password will not change.",
           ].join("\n"),
-        });
+        }).catch((error) => console.error("Password reset email could not be sent:", error?.message || error));
       }
       res.json(genericAnswer);
     } catch (error) {
@@ -238,10 +305,14 @@ export function registerAuthRoutes(app: Express): void {
       if (!record || record.usedAt || record.expiresAt.getTime() < Date.now()) {
         return res.status(400).json({ message: "This reset link has expired or was already used. Please ask for a new one." });
       }
+      const resetUser = await authStorage.getUser(record.userId);
+      const weak = weakPasswordReason(parsed.data.password, resetUser?.email ?? undefined);
+      if (weak) return res.status(400).json({ message: weak });
       const passwordHash = await bcrypt.hash(parsed.data.password, BCRYPT_ROUNDS);
       await authStorage.setPassword(record.userId, passwordHash);
       await authStorage.markPasswordResetTokensUsed(record.userId);
       await authStorage.destroySessionsForUser(record.userId);
+      if (resetUser?.email) accountFailures.delete(resetUser.email.toLowerCase());
       res.json({ message: "Your password was changed. You can sign in now." });
     } catch (error) {
       console.error("Reset password error:", error);
@@ -264,8 +335,18 @@ export function registerAuthRoutes(app: Express): void {
       if (!ok) {
         return res.status(400).json({ message: "Your current password is not correct." });
       }
+      if (parsed.data.newPassword === parsed.data.currentPassword) {
+        return res.status(400).json({ message: "Your new password must be different from the current one." });
+      }
+      const weak = weakPasswordReason(parsed.data.newPassword, user.email ?? undefined);
+      if (weak) return res.status(400).json({ message: weak });
       await authStorage.setPassword(user.id, await bcrypt.hash(parsed.data.newPassword, BCRYPT_ROUNDS));
-      res.json({ message: "Password changed." });
+      // Any reset link already sent stops working, every other device is signed out,
+      // and this device gets a fresh session.
+      await authStorage.markPasswordResetTokensUsed(user.id);
+      await authStorage.destroySessionsForUser(user.id);
+      await startSession(req, user.id);
+      res.json({ message: "Password changed. Other devices have been signed out." });
     } catch (error) {
       console.error("Change password error:", error);
       res.status(500).json({ message: "We could not change your password. Please try again." });

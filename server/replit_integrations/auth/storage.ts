@@ -23,7 +23,14 @@ class AuthStorage implements IAuthStorage {
   }
 
   async getUserByEmail(email: string): Promise<User | undefined> {
-    const [user] = await db.select().from(users).where(eq(users.email, email));
+    // Emails are matched without regard to capitals: accounts made through the older
+    // sign-in may be stored with capitals. The oldest account wins if two differ only by case.
+    const [user] = await db
+      .select()
+      .from(users)
+      .where(sql`lower(${users.email}) = ${email.trim().toLowerCase()}`)
+      .orderBy(users.createdAt)
+      .limit(1);
     return user;
   }
 
@@ -74,9 +81,14 @@ class AuthStorage implements IAuthStorage {
     await db.update(passwordResetTokens).set({ usedAt: new Date() }).where(eq(passwordResetTokens.userId, userId));
   }
 
-  // Sign the user out everywhere after a password reset.
+  // Sign the user out everywhere after a password reset or change. Covers sessions made
+  // by email sign-in (userId) and by the older Replit sign-in (passport claims).
   async destroySessionsForUser(userId: string): Promise<void> {
-    await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId}`);
+    await db.execute(sql`
+      DELETE FROM sessions
+      WHERE sess->>'userId' = ${userId}
+         OR sess->'passport'->'user'->'claims'->>'sub' = ${userId}
+    `);
   }
 }
 

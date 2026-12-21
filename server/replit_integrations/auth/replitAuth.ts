@@ -93,8 +93,21 @@ async function upsertUser(claims: any) {
   });
 }
 
+/**
+ * How many proxies sit between the internet and this server. The visitor's address
+ * (used for sign-in limits) is read from the X-Forwarded-For header that many hops back.
+ * Default 1 (one hosting proxy, as on Replit). Set TRUST_PROXY=0 when the server is
+ * reached directly, otherwise a visitor could fake their address and dodge the limits.
+ */
+export function trustProxySetting(): number {
+  const raw = process.env.TRUST_PROXY;
+  if (raw === undefined || raw.trim() === "") return 1;
+  const hops = Number(raw);
+  return Number.isInteger(hops) && hops >= 0 && hops <= 10 ? hops : 1;
+}
+
 export async function setupAuth(app: Express) {
-  app.set("trust proxy", 1);
+  app.set("trust proxy", trustProxySetting());
   app.use(getSession());
   app.use(passport.initialize());
   app.use(passport.session());

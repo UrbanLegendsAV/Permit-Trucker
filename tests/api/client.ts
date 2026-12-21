@@ -35,6 +35,8 @@ export class Session {
     return { status: res.status, json, text, headers: res.headers };
   }
 
+  cookieHeader = () => [...this.cookies].map(([k, v]) => `${k}=${v}`).join("; ");
+
   get = (path: string, headers?: Record<string, string>) => this.request("GET", path, undefined, headers);
   post = (path: string, body: unknown = {}, headers?: Record<string, string>) => this.request("POST", path, body, headers);
   patch = (path: string, body: unknown = {}, headers?: Record<string, string>) => this.request("PATCH", path, body, headers);

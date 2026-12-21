@@ -1,6 +1,7 @@
 import type { Express, NextFunction, Request, Response } from "express";
 import helmet from "helmet";
 import compression from "compression";
+import { trustProxySetting } from "../replit_integrations/auth/replitAuth";
 
 // Routes that receive a document as base64 inside JSON.
 const LARGE_BODY_PATTERNS: RegExp[] = [
@@ -15,6 +16,8 @@ const LARGE_BODY_PATTERNS: RegExp[] = [
 ];
 
 export function jsonBodyLimitFor(path: string): "small" | "large" {
+  // Documents can only be sent by ordinary users while the document features are on.
+  if (!path.startsWith("/api/admin/") && process.env.FEATURE_AUTOFILL !== "true") return "small";
   return LARGE_BODY_PATTERNS.some((pattern) => pattern.test(path)) ? "large" : "small";
 }
 
@@ -40,7 +43,10 @@ export function rejectCrossSiteWrites(req: Request, res: Response, next: NextFun
   } catch {
     return res.status(403).json({ message: "Request blocked." });
   }
-  const host = (req.headers["x-forwarded-host"] as string | undefined)?.split(",")[0]?.trim() || req.headers.host;
+  // The forwarded host is only believed when a proxy is expected in front (TRUST_PROXY > 0).
+  const forwardedHost =
+    trustProxySetting() > 0 ? (req.headers["x-forwarded-host"] as string | undefined)?.split(",")[0]?.trim() : undefined;
+  const host = forwardedHost || req.headers.host;
   if (originHost !== host) {
     return res.status(403).json({ message: "Request blocked." });
   }
@@ -49,7 +55,7 @@ export function rejectCrossSiteWrites(req: Request, res: Response, next: NextFun
 
 export function applySecurityMiddleware(app: Express) {
   app.disable("x-powered-by");
-  app.set("trust proxy", 1);
+  app.set("trust proxy", trustProxySetting());
   // Smaller downloads on phone connections.
   app.use(compression());
 

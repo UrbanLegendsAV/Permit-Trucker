@@ -264,16 +264,19 @@ export async function runMigrations(): Promise<void> {
     // Grant owner role to admin emails from environment
     // Set ADMIN_EMAILS=email1@example.com,email2@example.com in Replit Secrets
     const adminEmails = process.env.ADMIN_EMAILS?.split(',')
-      .map((e: string) => e.trim())
+      .map((e: string) => e.trim().toLowerCase())
       .filter(Boolean) ?? [];
     if (adminEmails.length > 0) {
+      let granted = 0;
       for (const email of adminEmails) {
-        await client.query(
-          `UPDATE users SET role = 'owner' WHERE email = $1 AND role != 'owner'`,
+        const result = await client.query(
+          `UPDATE users SET role = 'owner' WHERE lower(email) = $1 AND role != 'owner'`,
           [email]
         );
+        granted += result.rowCount ?? 0;
       }
-      console.log(`[Admin] Granted owner role to: ${adminEmails.join(', ')}`);
+      // Addresses are not written to the log.
+      console.log(`[Admin] ADMIN_EMAILS lists ${adminEmails.length} address(es); ${granted} account(s) newly given staff access.`);
     }
 
     // Fix known bad data for Brazilian BBQ Boys
@@ -291,25 +294,29 @@ export async function runMigrations(): Promise<void> {
         )
     `);
 
-    // Link Brazilian BBQ Boys to the admin user account
-    await client.query(`
-      UPDATE food_trucks
-      SET
-        claimed_by_user_id = (
+    // Link the owner's own directory listing to the owner's account. The account is
+    // found from the host settings (OWNER_EMAIL / ADMIN_EMAILS) and must already be
+    // staff; no addresses are written in the code.
+    const staffEmails = [process.env.OWNER_EMAIL ?? '', ...adminEmails]
+      .map((e: string) => e.trim().toLowerCase())
+      .filter(Boolean);
+    if (staffEmails.length > 0) {
+      await client.query(
+        `
+        UPDATE food_trucks
+        SET claimed_by_user_id = staff.id, claimed_at = NOW(), status = 'claimed'
+        FROM (
           SELECT id FROM users
-          WHERE email = ANY(ARRAY[
-            'brazilianbbqboys@gmail.com',
-            'imperialamazon1@gmail.com',
-            '23luis.leite@gmail.com'
-          ])
+          WHERE lower(email) = ANY($1::text[]) AND role IN ('owner', 'admin')
           ORDER BY created_at ASC
           LIMIT 1
-        ),
-        claimed_at = NOW(),
-        status = 'claimed'
-      WHERE slug = 'brazilian-bbq-boys'
-        AND claimed_by_user_id IS NULL
-    `);
+        ) AS staff
+        WHERE food_trucks.slug = 'brazilian-bbq-boys'
+          AND food_trucks.claimed_by_user_id IS NULL
+        `,
+        [staffEmails]
+      );
+    }
   } catch (err) {
     console.error('[DB] Migration error:', err);
   } finally {

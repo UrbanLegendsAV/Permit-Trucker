@@ -79,7 +79,7 @@ const multerDisk = multer({
   limits: { fileSize: 5 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     if (["image/jpeg", "image/png", "image/gif", "image/webp"].includes(file.mimetype)) (cb as any)(null, true);
-    else (cb as any)(new Error("Only image files allowed"), false);
+    else (cb as any)(Object.assign(new Error("Only JPEG, PNG, GIF or WebP images can be uploaded."), { status: 400 }), false);
   },
 });
 
@@ -395,6 +395,16 @@ const profileUpdateSchema = z.object({
   operationsData: z.record(z.unknown()).optional(),
 });
 
+// Stored documents and data read from them belong to the document features. While
+// FEATURE_AUTOFILL is off, a vehicle can be saved without them and they are left as they are.
+const DOCUMENT_FIELDS = ["uploadsJson", "extractedData", "userOverrides", "operationsData"] as const;
+function withoutDocumentFields(body: unknown): unknown {
+  if (getFeatureFlags().autofill || !body || typeof body !== "object" || Array.isArray(body)) return body;
+  const rest: Record<string, unknown> = { ...(body as Record<string, unknown>) };
+  for (const field of DOCUMENT_FIELDS) delete rest[field];
+  return rest;
+}
+
 // Vault columns a user may type into directly.
 const VAULT_EDITABLE_FIELDS = new Set([
   "businessName", "tradeName", "ownerName", "ownerTitle", "phone", "altPhone", "email",
@@ -565,12 +575,6 @@ export async function registerRoutes(
     res.sendFile(filePath);
   });
 
-  // POST /api/upload — upload an image, returns { url }
-  app.post("/api/upload", isAuthenticated, multerDisk.single("file"), (req: any, res) => {
-    if (!req.file) return res.status(400).json({ message: "No file uploaded" });
-    res.json({ url: `/api/uploads/${req.file.filename}` });
-  });
-
   // Every /api/profiles/:id/... route: the vehicle must belong to the signed-in user.
   // Missing and not-yours both answer 404 so ids cannot be probed.
   const requireOwnProfile = async (req: any, res: Response, next: NextFunction) => {
@@ -609,9 +613,34 @@ export async function registerRoutes(
   for (const prefix of ["/api/billing/checkout", "/api/billing/refresh"]) {
     app.use(prefix, featureGate("billing"));
   }
-  for (const prefix of ["/api/documents/parse-gemini", "/api/portal-assist", "/api/portal-credentials", "/api/submissions"]) {
+  for (const prefix of ["/api/billing/status", "/api/billing/config"]) {
+    app.use(prefix, featureGate("billing"));
+  }
+  app.use("/api/badges", featureGate("badges"));
+  // Photo upload is only used by directory listings.
+  app.use("/api/upload", featureGate("directory"));
+  for (const prefix of [
+    "/api/documents/parse-gemini", "/api/portal-assist", "/api/portal-credentials", "/api/submissions",
+    "/api/vault", "/api/suppliers", "/api/pdf-templates", "/api/validation", "/api/portal-mappings",
+    "/api/permits/generate", "/api/town-requests",
+  ]) {
     app.use(prefix, featureGate("autofill"));
   }
+  // The same switch covers the document, form and packet routes that hang off a vehicle,
+  // a town or a permit.
+  for (const pattern of [
+    /^\/api\/profiles\/[^/]+\/(sync-vault|parse-past-permit|documents|parse-all-documents|parse-document|parsed-data|generate-packet)(?=\/|$)/,
+    /^\/api\/towns\/[^/]+\/(forms|discover-forms)(?=\/|$)/,
+    /^\/api\/permits\/[^/]+\/(validate|download)(?=\/|$)/,
+  ]) {
+    app.use(pattern, featureGate("autofill"));
+  }
+
+  // POST /api/upload — upload an image, returns { url }
+  app.post("/api/upload", isAuthenticated, multerDisk.single("file"), (req: any, res) => {
+    if (!req.file) return res.status(400).json({ message: "No file uploaded" });
+    res.json({ url: `/api/uploads/${req.file.filename}` });
+  });
 
   // Public settings the web app needs before sign-in.
   app.get("/api/config", (_req, res) => {
@@ -654,7 +683,7 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       if (!userId) return res.status(401).json({ message: "Unauthorized" });
-      const requested = profileUpdateSchema.safeParse(req.body);
+      const requested = profileUpdateSchema.safeParse(withoutDocumentFields(req.body));
       if (!requested.success || !requested.data.vehicleType) {
         return res.status(400).json({ message: "Please choose truck or trailer and give your vehicle a name." });
       }
@@ -678,7 +707,7 @@ export async function registerRoutes(
 
   app.patch("/api/profiles/:id", isAuthenticated, async (req, res) => {
     try {
-      const parsed = profileUpdateSchema.safeParse(req.body);
+      const parsed = profileUpdateSchema.safeParse(withoutDocumentFields(req.body));
       if (!parsed.success) {
         return res.status(400).json({ message: "Some of those details could not be saved. Please check them and try again." });
       }
@@ -687,9 +716,11 @@ export async function registerRoutes(
         return res.status(404).json({ message: "Profile not found" });
       }
       // Keep vault in sync whenever profile data changes (fire-and-forget)
-      syncProfileToVault((req.user as any).id, req.params.id).catch(err =>
-        console.error("syncProfileToVault after PATCH failed:", err)
-      );
+      if (getFeatureFlags().autofill) {
+        syncProfileToVault((req.user as any).id, req.params.id).catch(err =>
+          console.error("syncProfileToVault after PATCH failed:", err)
+        );
+      }
       res.json(profile);
     } catch (error) {
       console.error("Error updating profile:", error);
@@ -1373,7 +1404,7 @@ ${prompt}`;
         return res.status(404).json({ message: "Permit not found" });
       }
       if (permit.userId !== userId) {
-        return res.status(403).json({ message: "Access denied" });
+        return res.status(404).json({ message: "Permit not found" });
       }
       res.json(permit);
     } catch (error) {
@@ -1716,7 +1747,7 @@ ${prompt}`;
         return res.status(404).json({ message: "Permit not found" });
       }
       if (existingPermit.userId !== userId) {
-        return res.status(403).json({ message: "Access denied" });
+        return res.status(404).json({ message: "Permit not found" });
       }
 
       const parsedUpdate = permitUpdateSchema.safeParse(req.body);
@@ -1751,7 +1782,7 @@ ${prompt}`;
         return res.status(404).json({ message: "Permit not found" });
       }
       if (permit.userId !== userId) {
-        return res.status(403).json({ message: "Access denied" });
+        return res.status(404).json({ message: "Permit not found" });
       }
       await storage.deletePermit(req.params.id);
       res.status(204).send();
@@ -2964,7 +2995,7 @@ For text fields that require descriptive answers about food safety practices, se
   app.get("/api/health-districts/:id/towns", async (req, res) => {
     try {
       const towns = await storage.getTownsByDistrict(req.params.id);
-      res.json(towns);
+      res.json(towns.map(withVerification));
     } catch (error) {
       console.error("Error fetching towns by district:", error);
       res.status(500).json({ message: "Failed to fetch towns" });

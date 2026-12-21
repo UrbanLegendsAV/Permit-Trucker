@@ -47,6 +47,16 @@ STATUS=0
 echo "== API tests"
 npx tsx --test --test-reporter=spec tests/api/*.test.ts || STATUS=1
 
+if [ "${SKIP_STARTUP:-0}" != "1" ]; then
+  # Upgrade and host-setting tests start their own servers against a second scratch
+  # database. By default it is TEST_DATABASE_URL with "_startup" added to the name.
+  export STARTUP_DATABASE_URL="${STARTUP_DATABASE_URL:-${TEST_DATABASE_URL%%\?*}_startup}"
+  export STARTUP_TEST_PORT="${STARTUP_TEST_PORT:-$((PORT + 20))}"
+  echo "== upgrade and host-setting tests (${STARTUP_DATABASE_URL##*/})"
+  psql "$DATABASE_URL" -q -c "DROP DATABASE IF EXISTS \"${STARTUP_DATABASE_URL##*/}\"" -c "CREATE DATABASE \"${STARTUP_DATABASE_URL##*/}\"" >/dev/null 2>&1 || true
+  npx tsx --test --test-reporter=spec tests/startup/*.test.ts || STATUS=1
+fi
+
 if [ "${SKIP_E2E:-0}" != "1" ]; then
   echo "== browser tests (phone viewport)"
   node tests/e2e/run.mjs || STATUS=1
