@@ -29,6 +29,7 @@ import {
   feeFor,
   formatDate,
   hasTownList,
+  localToday,
   toDateInput,
   type PermitKind,
 } from "@/lib/permit-helpers";
@@ -107,7 +108,7 @@ export default function PermitDetailPage() {
   const townList = hasTownList(town);
   const vehicle = profiles.find((p) => p.id === permit.profileId);
   const days = daysUntil(permit.expiryDate);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localToday();
 
   function toggle(key: string) {
     const next = { ...current, [key]: !current[key] };
@@ -141,9 +142,9 @@ export default function PermitDetailPage() {
 
       <section aria-labelledby="checklist-title" className="mt-6">
         <h2 id="checklist-title" className="text-lg font-bold">
-          {verified ? "What this town asks for" : townList ? "What we have listed for this town" : "Paperwork towns commonly ask for"}
+          {!townList ? "Paperwork towns commonly ask for" : verified ? "What this town asks for" : "What we have listed for this town"}
         </h2>
-        {!verified && (
+        {(!verified || !townList) && (
           <p className="mt-1 text-sm text-muted-foreground" data-testid="text-checklist-caveat">
             {townList
               ? "This list has not been checked against the town's official website. The town may ask for more, or less."
@@ -197,7 +198,7 @@ export default function PermitDetailPage() {
               <span className="sr-only">(opens in a new tab)</span>
             </a>
           ) : (
-            <p className="text-muted-foreground">We do not have a website for this town yet. Call the town hall and ask for the health department.</p>
+            <p className="text-muted-foreground">We do not have a website for this town yet. Call the town hall and ask who handles food truck permits.</p>
           )}
         </Card>
       </section>

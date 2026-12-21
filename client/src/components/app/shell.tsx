@@ -56,7 +56,7 @@ export function AppShell({ children, title, back, hideNav }: ShellProps) {
           )}
         </div>
       </header>
-      <main id="main" className={cn("mx-auto max-w-xl px-4 pt-5", hideNav ? "pb-10" : "pb-28")}>
+      <main id="main" className={cn("mx-auto max-w-xl px-4 pt-5 [overflow-wrap:anywhere]", hideNav ? "pb-10" : "pb-28")}>
         {title && <h1 className="mb-4 text-2xl font-bold leading-tight" data-testid="text-page-title">{title}</h1>}
         {children}
         <Disclaimer className="mt-8 border-t pt-4" />
@@ -106,7 +106,7 @@ export function PublicShell({ children, showSignIn = true }: { children: ReactNo
           )}
         </div>
       </header>
-      <main id="main" className="mx-auto max-w-xl px-4 pb-10 pt-6">{children}</main>
+      <main id="main" className="mx-auto max-w-xl px-4 pb-10 pt-6 [overflow-wrap:anywhere]">{children}</main>
       <footer className="mx-auto max-w-xl border-t px-4 py-6 text-sm text-muted-foreground">
         <Disclaimer />
         <p className="mt-3 flex gap-4">

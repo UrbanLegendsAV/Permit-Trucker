@@ -152,6 +152,18 @@ describe("accounts", () => {
     assert.equal((await new Session().post("/api/auth/register", { email, password: email })).status, 400);
   });
 
+  test("closing a recommended tool is saved to the account", async () => {
+    const { session, email } = await newUser("tool");
+    assert.equal((await new Session().post("/api/me/dismissed-tools", { toolId: "tabl" })).status, 401);
+    assert.equal((await session.post("/api/me/dismissed-tools", { toolId: "<script>" })).status, 400);
+    const saved = await session.post("/api/me/dismissed-tools", { toolId: "tabl" });
+    assert.deepEqual(saved.json.dismissedTools, ["tabl"]);
+    await session.post("/api/me/dismissed-tools", { toolId: "tabl" });
+    const elsewhere = new Session();
+    const login = await elsewhere.post("/api/auth/login", { email, password: TEST_PASSWORD });
+    assert.deepEqual(login.json.user.dismissedTools, ["tabl"], "remembered on another device, once only");
+  });
+
   test("cross-site POST is refused", async () => {
     const { session } = await newUser("csrf");
     const res = await session.post("/api/auth/logout", {}, { Origin: "https://evil.example" });

@@ -40,6 +40,8 @@ export const users = pgTable("users", {
   stripeSubscriptionId: varchar("stripe_subscription_id", { length: 255 }),
   subscriptionCurrentPeriodEnd: timestamp("subscription_current_period_end"),
   subscriptionCancelAtPeriodEnd: boolean("subscription_cancel_at_period_end").default(false),
+  // Ids of "recommended tool" cards this person has closed, so they stay closed on every device.
+  dismissedTools: jsonb("dismissed_tools").$type<string[]>().default([]),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });

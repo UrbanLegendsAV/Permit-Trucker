@@ -3541,6 +3541,9 @@ For text fields that require descriptive answers about food safety practices, se
       if (update.officialSourceUrl && !isHttpUrl(update.officialSourceUrl)) {
         return res.status(400).json({ message: "The source link must start with https:// or http://" });
       }
+      if (update.portalUrl && !isHttpUrl(update.portalUrl)) {
+        return res.status(400).json({ message: "The town website link must start with https:// or http://" });
+      }
       const town = await storage.updateTown(req.params.id, update as any);
       if (!town) {
         return res.status(404).json({ message: "Town not found" });

@@ -38,6 +38,17 @@ export function errorMessage(error: unknown): string {
   return "Something went wrong. Please try again.";
 }
 
+/**
+ * The server says this person is no longer signed in (the session ran out, or the
+ * password was changed on another device). Forget the cached account so the app sends
+ * them to the sign-in page and back, instead of leaving a screen that cannot save.
+ */
+function noteSignedOut(url: string, status: number) {
+  if (status === 401 && !url.startsWith("/api/auth/")) {
+    queryClient.setQueryData(["/api/auth/session"], null);
+  }
+}
+
 export async function apiRequest(method: string, url: string, data?: unknown): Promise<Response> {
   const res = await fetch(url, {
     method,
@@ -45,6 +56,7 @@ export async function apiRequest(method: string, url: string, data?: unknown): P
     body: data !== undefined ? JSON.stringify(data) : undefined,
     credentials: "include",
   });
+  noteSignedOut(url, res.status);
   if (!res.ok) throw await toApiError(res);
   return res;
 }
@@ -54,6 +66,7 @@ export const getQueryFn: <T>(options: { on401: UnauthorizedBehavior }) => QueryF
   ({ on401 }) =>
   async ({ queryKey }) => {
     const res = await fetch(queryKey.join("/") as string, { credentials: "include" });
+    noteSignedOut(queryKey.join("/") as string, res.status);
     if (on401 === "returnNull" && res.status === 401) return null;
     if (!res.ok) throw await toApiError(res);
     return await res.json();

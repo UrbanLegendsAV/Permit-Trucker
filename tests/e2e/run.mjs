@@ -588,6 +588,161 @@ async function main() {
     check(outline !== "none", "no visible focus outline");
   });
 
+  console.log("Checks added by the internal audit");
+  // Small helpers for the tests below: call the API as the signed-in test user.
+  const api = (method, url, body) =>
+    page.evaluate(
+      async ([m, u, b]) => {
+        const res = await fetch(u, { method: m, headers: b ? { "Content-Type": "application/json" } : {}, body: b ? JSON.stringify(b) : undefined });
+        return { status: res.status, json: await res.json().catch(() => null) };
+      },
+      [method, url, body],
+    );
+  const LONG = "Supercalifragilisticexpialidocious".repeat(3).slice(0, 100);
+
+  await test("checklist wording does not state town rules as fact", async () => {
+    await go(bethelUrl);
+    await tid("text-permit-title").waitFor();
+    const helps = await page.locator("[data-testid^='check-'] span.text-sm").allTextContents();
+    check(helps.length > 0, "no checklist descriptions found");
+    for (const text of helps) check(/may ask/.test(text), `checklist description reads as a rule: "${text}"`);
+    check(!/fire marshal|by the health department/i.test(helps.join(" ")), "description names who inspects");
+  });
+
+  await test("very long truck and event names do not push the page sideways", async () => {
+    await go("/");
+    const town = (await api("GET", "/api/towns")).json.find((t) => t.townName === "Danbury");
+    const vehicle = (await api("POST", "/api/profiles", { vehicleType: "trailer", vehicleName: LONG })).json;
+    const permit = (await api("POST", "/api/permits", { profileId: vehicle.id, townId: town.id, permitType: "temporary", eventName: LONG.repeat(2) })).json;
+    for (const url of [`/permits/${permit.id}`, "/permits", "/", "/account"]) {
+      await go(url);
+      await page.locator("main").waitFor();
+      const sideways = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+      check(!sideways, `${url} scrolls sideways with a long name`);
+    }
+    await page.setViewportSize({ width: 320, height: 640 });
+    for (const url of [`/permits/${permit.id}`, "/", "/new-permit", "/account", "/tools"]) {
+      await go(url);
+      await page.locator("main").waitFor();
+      const sideways = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+      check(!sideways, `${url} scrolls sideways at 320px wide`);
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await api("DELETE", `/api/permits/${permit.id}`);
+    await api("DELETE", `/api/profiles/${vehicle.id}`);
+  });
+
+  await test("dates do not shift by a day in US time zones", async () => {
+    await go("/");
+    const town = (await api("GET", "/api/towns")).json.find((t) => t.townName === "Danbury");
+    const vehicle = (await api("GET", "/api/profiles")).json[0];
+    const state = await context.storageState();
+    for (const timezoneId of ["America/New_York", "America/Los_Angeles", "Pacific/Auckland"]) {
+      const permit = (await api("POST", "/api/permits", { profileId: vehicle.id, townId: town.id, permitType: "seasonal", status: "approved" })).json;
+      const zoned = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, timezoneId, storageState: state });
+      const zonedPage = await zoned.newPage();
+      try {
+        await zonedPage.goto(`${BASE}/permits/${permit.id}`, { waitUntil: "networkidle" });
+        const today = await zonedPage.evaluate(() => {
+          const d = new Date();
+          return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        });
+        const shift = (iso, days) => {
+          const d = new Date(`${iso}T00:00:00Z`);
+          d.setUTCDate(d.getUTCDate() + days);
+          return d.toISOString().slice(0, 10);
+        };
+        const cases = [[0, "Runs out today.", "Approved"], [1, "Runs out tomorrow.", "Approved"], [-1, "Ran out yesterday.", "Expired"]];
+        for (const [offset, wanted, pill] of cases) {
+          const typed = shift(today, offset);
+          await zonedPage.getByTestId("input-expiry-date").fill(typed);
+          await zonedPage.waitForFunction((w) => document.querySelector('[data-testid="text-expiry-status"]')?.textContent === w, wanted, { timeout: 5000 }).catch(() => {});
+          const got = await zonedPage.getByTestId("text-expiry-status").textContent();
+          check(got === wanted, `${timezoneId}: end date ${typed} (today is ${today}) says "${got}", expected "${wanted}"`);
+          await zonedPage.reload({ waitUntil: "networkidle" });
+          check((await zonedPage.getByTestId("input-expiry-date").inputValue()) === typed, `${timezoneId}: saved date changed after reload`);
+          check((await zonedPage.locator("main").textContent()).includes(pill), `${timezoneId}: expected status ${pill} for ${typed}`);
+        }
+        // "Sent on" uses the day on the person's phone.
+        await zonedPage.evaluate(async (id) => {
+          await fetch(`/api/permits/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: "draft", expiryDate: null }) });
+        }, permit.id);
+        await zonedPage.reload({ waitUntil: "networkidle" });
+        await zonedPage.getByTestId("button-mark-sent").click();
+        await zonedPage.getByTestId("text-sent-on").waitFor();
+        const localDay = await zonedPage.evaluate(() => new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }));
+        check((await zonedPage.getByTestId("text-sent-on").textContent()).includes(localDay), `${timezoneId}: sent date is not the local day ${localDay}`);
+      } finally {
+        await zoned.close();
+        await api("DELETE", `/api/permits/${permit.id}`);
+      }
+    }
+  });
+
+  await test("closing the recommended tool is remembered on another device", async () => {
+    // The card was closed earlier in this run. A different browser (no saved browser data) signs in.
+    const other = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const otherPage = await other.newPage();
+    try {
+      await otherPage.goto(`${BASE}/auth`, { waitUntil: "networkidle" });
+      await otherPage.getByTestId("input-email").fill(userEmail);
+      await otherPage.getByTestId("input-password").fill(PASSWORD);
+      await otherPage.getByTestId("button-submit-auth").click();
+      await otherPage.getByTestId("card-next-step").waitFor();
+      await otherPage.waitForLoadState("networkidle");
+      check((await otherPage.getByTestId("card-recommended-tool").count()) === 0, "card is back on a second device");
+    } finally {
+      await other.close();
+    }
+  });
+
+  await test("if the server cannot say who is signed in, the app says so instead of showing the sign-in page", async () => {
+    await page.route("**/api/auth/session", (route) => route.fulfill({ status: 500, contentType: "application/json", body: '{"message":"boom"}' }));
+    await page.goto(BASE + "/permits", { waitUntil: "networkidle" });
+    await tid("state-error").waitFor();
+    check(new URL(page.url()).pathname === "/permits", "was sent away from the page");
+    await page.unroute("**/api/auth/session");
+    await tid("button-retry").click();
+    await tid("text-page-title").waitFor();
+    check((await tid("text-page-title").textContent()) === "My permits", "retry did not bring the page back");
+  });
+
+  await test("a session that ended sends the person to sign in and back", async () => {
+    await go(bethelUrl);
+    await tid("text-permit-title").waitFor();
+    await context.clearCookies();
+    await page.locator("[data-testid^='check-'] input").first().click();
+    await page.waitForURL((url) => url.pathname === "/auth");
+    check(new URL(page.url()).searchParams.get("next") === bethelUrl, "the page to return to was not kept");
+    await tid("input-email").fill(userEmail);
+    await tid("input-password").fill(PASSWORD);
+    await tid("button-submit-auth").click();
+    await page.waitForURL((url) => url.pathname === bethelUrl);
+    await settle();
+  });
+
+  await test("a town with only stand-in data never shows the general list as that town's rules, even once a source is recorded", async () => {
+    const town = (await api("GET", "/api/towns")).json.find((t) => t.townName === "Andover");
+    check(town.placeholderData === true, "Andover should only have stand-in data in the seed");
+    const vehicle = (await api("GET", "/api/profiles")).json[0];
+    const permit = (await api("POST", "/api/permits", { profileId: vehicle.id, townId: town.id, permitType: "yearly" })).json;
+    await signOut();
+    await signIn(process.env.OWNER_EMAIL, process.env.OWNER_PASSWORD);
+    const saved = await api("PATCH", `/api/admin/towns/${town.id}`, { officialSourceUrl: "https://example.gov/andover", officialSourceCheckedAt: "2026-12-02" });
+    check(saved.status === 200 && saved.json.verification.verified, "could not record a source");
+    const bad = await api("PATCH", `/api/admin/towns/${town.id}`, { portalUrl: "javascript:alert(1)" });
+    check(bad.status === 400, "a town website that is not a web link was accepted");
+    await signOut();
+    await signIn(userEmail, PASSWORD);
+    await go(`/permits/${permit.id}`);
+    await tid("text-permit-title").waitFor();
+    const heading = await page.locator("#checklist-title").textContent();
+    check(heading === "Paperwork towns commonly ask for", `heading was "${heading}"`);
+    check((await tid("text-checklist-caveat").textContent()).includes("general starting list"), "general-list caveat missing");
+    check((await tid("text-fee").count()) === 0, "stand-in fee must not be shown");
+    await api("DELETE", `/api/permits/${permit.id}`);
+  });
+
   await test("no page crashed while the tests ran", async () => {
     check(pageErrors.length === 0, `page errors: ${pageErrors.join(" | ")}`);
   });

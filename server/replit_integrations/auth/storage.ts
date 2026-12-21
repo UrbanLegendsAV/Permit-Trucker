@@ -81,6 +81,17 @@ class AuthStorage implements IAuthStorage {
     await db.update(passwordResetTokens).set({ usedAt: new Date() }).where(eq(passwordResetTokens.userId, userId));
   }
 
+  // Remember that this person closed a recommended-tool card.
+  async dismissTool(userId: string, toolId: string): Promise<string[]> {
+    const user = await this.getUser(userId);
+    if (!user) return [];
+    const current = Array.isArray(user.dismissedTools) ? user.dismissedTools : [];
+    if (current.includes(toolId)) return current;
+    const next = [...current, toolId].slice(-50);
+    await db.update(users).set({ dismissedTools: next }).where(eq(users.id, userId));
+    return next;
+  }
+
   // Sign the user out everywhere after a password reset or change. Covers sessions made
   // by email sign-in (userId) and by the older Replit sign-in (passport claims).
   async destroySessionsForUser(userId: string): Promise<void> {

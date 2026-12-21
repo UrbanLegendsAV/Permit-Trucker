@@ -26,7 +26,7 @@ function goNext() {
 
 export function useAuth() {
   const queryClient = useQueryClient();
-  const { data: user, isLoading } = useQuery<User | null>({
+  const { data: user, isLoading, error: sessionError, refetch: retrySession } = useQuery<User | null>({
     queryKey: ["/api/auth/session"],
     queryFn: async () => {
       const res = await apiRequest("GET", "/api/auth/session");
@@ -65,6 +65,9 @@ export function useAuth() {
     user,
     isLoading,
     isAuthenticated: !!user,
+    /** Set when the server could not say who is signed in (not the same as signed out). */
+    sessionError: user === undefined ? sessionError : null,
+    retrySession,
     logout: logoutMutation.mutate,
     isLoggingOut: logoutMutation.isPending,
     login: loginMutation.mutate,

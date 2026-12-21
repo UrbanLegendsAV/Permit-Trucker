@@ -353,6 +353,19 @@ export function registerAuthRoutes(app: Express): void {
     }
   });
 
+  // Remember that the signed-in person closed a "recommended tool" card.
+  app.post("/api/me/dismissed-tools", isAuthenticatedFlexible, async (req: any, res: Response) => {
+    try {
+      const parsed = z.object({ toolId: z.string().regex(/^[a-z0-9-]{1,40}$/) }).safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ message: "Unknown tool." });
+      const dismissedTools = await authStorage.dismissTool(req.user.id, parsed.data.toolId);
+      res.json({ dismissedTools });
+    } catch (error) {
+      console.error("Dismiss tool error:", error);
+      res.status(500).json({ message: "We could not save that. Please try again." });
+    }
+  });
+
   // Logout (handles both auth types)
   app.post("/api/auth/logout", (req: Request, res: Response) => {
     req.session.destroy((err) => {

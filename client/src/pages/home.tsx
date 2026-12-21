@@ -139,7 +139,7 @@ export default function HomePage() {
         </section>
       )}
 
-      {user && profiles.length > 0 && <HomeToolCard userId={user.id} />}
+      {user && profiles.length > 0 && <HomeToolCard userId={user.id} dismissed={user.dismissedTools} />}
     </AppShell>
   );
 }

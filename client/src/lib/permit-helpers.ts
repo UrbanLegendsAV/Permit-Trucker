@@ -54,15 +54,18 @@ export interface ChecklistItem {
   help: string;
 }
 
-/** Names only. No amounts or rules: those come from the town. */
+/**
+ * Names and a plain description of what each item usually is. No amounts, no rules and
+ * no statement of who requires or carries it out: those come from the town.
+ */
 const ALL_ITEMS: Record<string, ChecklistItem> = {
-  coi: { key: "coi", label: "Proof of insurance", help: "A certificate from your insurance company." },
-  healthInspection: { key: "healthInspection", label: "Health inspection", help: "An inspection of your truck or trailer by the health department." },
-  fireInspection: { key: "fireInspection", label: "Fire inspection", help: "A check of your cooking and fire safety equipment by the fire marshal." },
-  vehicleInspection: { key: "vehicleInspection", label: "Vehicle inspection", help: "A check of the vehicle itself." },
-  commissaryLetter: { key: "commissaryLetter", label: "Commissary letter", help: "A signed letter from the kitchen where you prep and clean." },
-  menuRequired: { key: "menuRequired", label: "Your menu", help: "A list of everything you plan to sell." },
-  background: { key: "background", label: "Background check", help: "A check on the people who work on the truck." },
+  coi: { key: "coi", label: "Proof of insurance", help: "The town may ask for a certificate from your insurance company." },
+  healthInspection: { key: "healthInspection", label: "Health inspection", help: "The town may ask for a health inspection of your truck or trailer. Ask who does it." },
+  fireInspection: { key: "fireInspection", label: "Fire inspection", help: "The town may ask for a check of your cooking and fire safety equipment. Ask who does it." },
+  vehicleInspection: { key: "vehicleInspection", label: "Vehicle inspection", help: "The town may ask for a check of the vehicle itself." },
+  commissaryLetter: { key: "commissaryLetter", label: "Commissary letter", help: "The town may ask for a signed letter from the kitchen where you prep and clean." },
+  menuRequired: { key: "menuRequired", label: "Your menu", help: "The town may ask for a list of what you plan to sell." },
+  background: { key: "background", label: "Background check", help: "The town may ask for a background check. Ask who it covers." },
 };
 
 const GENERAL_ORDER = ["coi", "healthInspection", "fireInspection", "commissaryLetter", "menuRequired"];
@@ -96,14 +99,25 @@ export function feeFor(town: TownInfo | undefined | null, kind: PermitKind): num
 
 const DAY = 24 * 60 * 60 * 1000;
 
-export function daysUntil(date: string | Date | null | undefined): number | null {
+/**
+ * A permit's end date is a calendar day (the one printed on the permit), stored as
+ * midnight UTC of that day. "Today" is the calendar day on the person's phone. Both are
+ * compared as plain days so the answer is the same in every time zone: a permit that
+ * ends today says "today", wherever the phone is.
+ */
+export function daysUntil(date: string | Date | null | undefined, now: Date = new Date()): number | null {
   if (!date) return null;
   const then = new Date(date);
   if (isNaN(then.getTime())) return null;
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  then.setHours(0, 0, 0, 0);
-  return Math.round((then.getTime() - today.getTime()) / DAY);
+  const thenDay = Date.UTC(then.getUTCFullYear(), then.getUTCMonth(), then.getUTCDate());
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((thenDay - today) / DAY);
+}
+
+/** Today's calendar day on this device, as yyyy-mm-dd. */
+export function localToday(now: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
 export function formatDate(date: string | Date | null | undefined): string {

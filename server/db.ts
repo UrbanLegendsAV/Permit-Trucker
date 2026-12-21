@@ -253,6 +253,10 @@ export async function runMigrations(): Promise<void> {
       );
       CREATE INDEX IF NOT EXISTS "IDX_password_reset_user" ON password_reset_tokens (user_id);
     `);
+    // Recommended-tool cards a person has closed
+    await client.query(`
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS dismissed_tools JSONB DEFAULT '[]'::jsonb;
+    `);
     // Official source tracking for town permit information
     await client.query(`
       ALTER TABLE towns ADD COLUMN IF NOT EXISTS official_source_url TEXT;

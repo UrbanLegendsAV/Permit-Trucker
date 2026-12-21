@@ -3,7 +3,7 @@ import { Switch, Route, Redirect, useLocation } from "wouter";
 import { queryClient } from "./lib/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ErrorBoundary } from "@/components/error-boundary";
-import { FullPageLoading } from "@/components/app/states";
+import { ErrorBlock, FullPageLoading } from "@/components/app/states";
 import { useAuth } from "@/hooks/use-auth";
 import { useConfig, type AppConfig } from "@/hooks/use-config";
 import Landing from "@/pages/landing";
@@ -46,10 +46,19 @@ function StaffOnly({ component: Page }: { component: ComponentType }) {
 }
 
 function AppRouter() {
-  const { isAuthenticated, isLoading } = useAuth();
+  const { isAuthenticated, isLoading, sessionError, retrySession } = useAuth();
   const { config, isLoading: configLoading } = useConfig();
 
   if (isLoading || configLoading) return <FullPageLoading />;
+  // The server did not answer. Say so, rather than treating the person as signed out.
+  if (sessionError) {
+    return (
+      <main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center bg-background px-4">
+        <h1 className="mb-4 text-2xl font-bold">PermitPilot</h1>
+        <ErrorBlock error={sessionError} onRetry={() => retrySession()} />
+      </main>
+    );
+  }
 
   const on = (feature: Feature) => config.features[feature];
 
