@@ -6,7 +6,7 @@ Written 2026-12-21 from the code on this branch. Nothing in this file is a state
 
 - **I could not check any value against an official source.** Town, health district and state websites are not reachable from the environment this work was done in. Every "source recorded?" answer below is about what is written in the repo, not about whether the value is right.
 - **No town in the seed data has a recorded official source** (a .gov or official-document link plus the date it was checked). The database had no place to store one until this branch added three fields to each town: official source link, date checked, and a note.
-- **Result: all 169 towns are shown in the app as "Not yet verified — confirm with the town."** Fee amounts from the seed are shown as "unconfirmed" and are never presented as fact. A town switches to "Checked" only after an admin records a source link and a checked date for it (Admin → Towns → Official source). When that is done the app shows the link and the "last checked" date on every permit for that town.
+- **Result: all 169 towns are shown in the app as "Not yet verified — confirm with the town."** Fee amounts from the seed are shown as "unconfirmed" and are never presented as fact. A town switches to "Checked" only after an admin records a source link and a checked date for it (Account → Town sources, staff only). When that is done the app shows the link and the "last checked" date on every permit for that town.
 - Recording a source marks the whole town as checked. Before you record one, confirm every row for that town in this file (fees for each permit type, required documents, contact, form link), and correct the values in Admin if they are wrong.
 - **No permit data was changed on this branch.** Wrong-looking values were flagged here, not corrected.
 
@@ -530,5 +530,5 @@ Also in `attached_assets/`: a City of Danbury "License Application for Itinerant
 
 1. Open the town's or health district's official page (or call them).
 2. Confirm or correct: fee for each permit type, renewal date or period, required documents, contact details, and the form or portal link.
-3. In Admin → Towns, correct any wrong values, then paste the official link, set the date checked, and add a short note (for example which fee schedule you read).
+3. Correct any wrong values in Staff tools, then in Account → Town sources paste the official link, set the date checked, and add a short note (for example which fee schedule you read).
 4. Start with the towns your users actually pick. A town that nobody has checked stays labelled "Not yet verified", which is safe to launch with.

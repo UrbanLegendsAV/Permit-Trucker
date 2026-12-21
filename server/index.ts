@@ -48,6 +48,9 @@ function validateEnvironment() {
   if (process.env.NODE_ENV === "production" && process.env.ALLOW_INSECURE_COOKIES === "1") {
     console.warn("[ENV] ALLOW_INSECURE_COOKIES=1: sign-in cookies are not marked Secure. Only use this for local testing.");
   }
+  if (process.env.NODE_ENV === "production" && process.env.EMAIL_OUTBOX_FILE) {
+    console.warn("[ENV] EMAIL_OUTBOX_FILE is set: emails are written to a file and NOT sent. Only use this for testing.");
+  }
 }
 
 validateEnvironment();
