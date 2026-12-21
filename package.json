@@ -9,10 +9,15 @@
     "start": "NODE_ENV=production node dist/index.cjs",
     "check": "tsc",
     "check:permits": "tsx script/permit-regression.ts",
-    "db:push": "drizzle-kit push"
+    "db:push": "drizzle-kit push",
+    "test": "bash script/run-tests.sh",
+    "test:api": "tsx --test tests/api/*.test.ts",
+    "test:e2e": "node tests/e2e/run.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.79.0",
+    "@fontsource/dm-sans": "^5.3.1",
+    "@fontsource/plus-jakarta-sans": "^5.3.1",
     "@google/generative-ai": "^0.24.1",
     "@hookform/resolvers": "^3.10.0",
     "@jridgewell/trace-mapping": "^0.3.25",
@@ -67,6 +72,7 @@
     "express-rate-limit": "^8.2.1",
     "express-session": "^1.18.2",
     "framer-motion": "^11.13.1",
+    "helmet": "^9.0.0",
     "input-otp": "^1.4.2",
     "jsdom": "^27.3.0",
     "leaflet": "^1.9.4",

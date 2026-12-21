@@ -1,6 +1,6 @@
-import { users, type User, type UpsertUser } from "@shared/models/auth";
+import { users, passwordResetTokens, type User, type UpsertUser } from "@shared/models/auth";
 import { db } from "../../db";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 // Interface for auth storage operations
 // (IMPORTANT) These user operations are mandatory for Replit Auth.
@@ -9,6 +9,11 @@ export interface IAuthStorage {
   getUserByEmail(email: string): Promise<User | undefined>;
   upsertUser(user: UpsertUser): Promise<User>;
   createUserWithPassword(email: string, passwordHash: string, firstName?: string, lastName?: string): Promise<User>;
+  setPassword(userId: string, passwordHash: string): Promise<void>;
+  createPasswordResetToken(userId: string, tokenHash: string, expiresAt: Date): Promise<void>;
+  getPasswordResetToken(tokenHash: string): Promise<{ userId: string; expiresAt: Date; usedAt: Date | null } | undefined>;
+  markPasswordResetTokensUsed(userId: string): Promise<void>;
+  destroySessionsForUser(userId: string): Promise<void>;
 }
 
 class AuthStorage implements IAuthStorage {
@@ -49,6 +54,29 @@ class AuthStorage implements IAuthStorage {
       })
       .returning();
     return user;
+  }
+
+  async setPassword(userId: string, passwordHash: string): Promise<void> {
+    await db.update(users).set({ passwordHash, updatedAt: new Date() }).where(eq(users.id, userId));
+  }
+
+  async createPasswordResetToken(userId: string, tokenHash: string, expiresAt: Date): Promise<void> {
+    await db.insert(passwordResetTokens).values({ userId, tokenHash, expiresAt });
+  }
+
+  async getPasswordResetToken(tokenHash: string) {
+    const [row] = await db.select().from(passwordResetTokens).where(eq(passwordResetTokens.tokenHash, tokenHash));
+    if (!row) return undefined;
+    return { userId: row.userId, expiresAt: row.expiresAt, usedAt: row.usedAt };
+  }
+
+  async markPasswordResetTokensUsed(userId: string): Promise<void> {
+    await db.update(passwordResetTokens).set({ usedAt: new Date() }).where(eq(passwordResetTokens.userId, userId));
+  }
+
+  // Sign the user out everywhere after a password reset.
+  async destroySessionsForUser(userId: string): Promise<void> {
+    await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId}`);
   }
 }
 

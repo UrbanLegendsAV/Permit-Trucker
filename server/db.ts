@@ -241,6 +241,24 @@ export async function runMigrations(): Promise<void> {
       ALTER TYPE badge_type ADD VALUE IF NOT EXISTS 'health_inspection';
       ALTER TYPE badge_type ADD VALUE IF NOT EXISTS 'verified_operator';
     `);
+    // Password reset links (email + password accounts)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS password_reset_tokens (
+        id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id VARCHAR NOT NULL,
+        token_hash VARCHAR(64) NOT NULL UNIQUE,
+        expires_at TIMESTAMP NOT NULL,
+        used_at TIMESTAMP,
+        created_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS "IDX_password_reset_user" ON password_reset_tokens (user_id);
+    `);
+    // Official source tracking for town permit information
+    await client.query(`
+      ALTER TABLE towns ADD COLUMN IF NOT EXISTS official_source_url TEXT;
+      ALTER TABLE towns ADD COLUMN IF NOT EXISTS official_source_checked_at TIMESTAMP;
+      ALTER TABLE towns ADD COLUMN IF NOT EXISTS official_source_note TEXT;
+    `);
     console.log('[DB] Migrations applied successfully');
 
     // Grant owner role to admin emails from environment

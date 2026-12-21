@@ -2,7 +2,8 @@ import rateLimit from "express-rate-limit";
 
 export const generalApiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 200,
+  // One screen makes several calls, and a food truck crew often shares one connection.
+  max: Number(process.env.API_RATE_LIMIT_PER_15_MIN) > 0 ? Number(process.env.API_RATE_LIMIT_PER_15_MIN) : 900,
   message: {
     message: "Too many requests. Please slow down and try again.",
     retryAfter: 15

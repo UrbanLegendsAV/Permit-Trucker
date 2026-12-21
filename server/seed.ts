@@ -5,42 +5,32 @@ import { runFullCTSeed } from "./seed-ct-towns";
 import bcrypt from "bcrypt";
 import { eq } from "drizzle-orm";
 
-// Seed the default user for email/password login
-async function seedDefaultUser() {
-  const email = "23luis.leite@gmail.com";
-  const password = "Permittracker2025!";
-  
+// Create (or promote) the owner account from environment settings.
+// OWNER_EMAIL + OWNER_PASSWORD are read from the host's secret settings; nothing is
+// stored in the code. An existing account keeps its password and is only promoted.
+async function ensureOwnerAccount() {
+  const email = process.env.OWNER_EMAIL?.trim().toLowerCase();
+  const password = process.env.OWNER_PASSWORD;
+  if (!email) return;
+
   try {
-    // Check if user already exists
     const [existingUser] = await db.select().from(users).where(eq(users.email, email));
-    
     if (existingUser) {
-      // Update password if user exists but doesn't have password
-      if (!existingUser.passwordHash) {
-        const passwordHash = await bcrypt.hash(password, 10);
-        await db.update(users)
-          .set({ passwordHash, authProvider: "email" })
-          .where(eq(users.email, email));
-        console.log(`Updated password for user: ${email}`);
-      } else {
-        console.log(`User ${email} already exists with password`);
+      if (existingUser.role !== "owner") {
+        await db.update(users).set({ role: "owner" }).where(eq(users.id, existingUser.id));
+        console.log("[seed] Owner role granted to the OWNER_EMAIL account");
       }
       return;
     }
-    
-    // Create new user
-    const passwordHash = await bcrypt.hash(password, 10);
-    await db.insert(users).values({
-      email,
-      passwordHash,
-      firstName: "Luis",
-      lastName: "Leite",
-      authProvider: "email",
-      role: "owner",
-    });
-    console.log(`Created default user: ${email}`);
+    if (!password || password.length < 12) {
+      console.warn("[seed] OWNER_EMAIL is set but OWNER_PASSWORD is missing or shorter than 12 characters. Owner account not created.");
+      return;
+    }
+    const passwordHash = await bcrypt.hash(password, 12);
+    await db.insert(users).values({ email, passwordHash, authProvider: "email", role: "owner" });
+    console.log("[seed] Owner account created from OWNER_EMAIL / OWNER_PASSWORD");
   } catch (error) {
-    console.error("Error seeding default user:", error);
+    console.error("Error creating owner account:", error);
   }
 }
 
@@ -518,7 +508,9 @@ export async function seedTowns() {
       }
     }
 
-    // Seed directory listings for CT food trucks (upsert-safe)
+    // Sample directory listings. These describe real businesses with unverified details,
+    // so they are only loaded when SEED_DEMO_DIRECTORY=true (never by default).
+    if (process.env.SEED_DEMO_DIRECTORY === "true") {
     console.log("Seeding CT food truck directory listings...");
 
     const ctDirectoryTrucks = [
@@ -981,11 +973,11 @@ export async function seedTowns() {
       });
     }
     console.log(`Seeded ${ctFoodTrucks.length} food trucks into directory`);
+    }
 
     await runFullCTSeed();
     
-    // Seed default email/password user
-    await seedDefaultUser();
+    await ensureOwnerAccount();
   } catch (error) {
     console.error("Error seeding:", error);
   }
