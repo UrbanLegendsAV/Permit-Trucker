@@ -27,6 +27,17 @@ export default function AccountPage() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/profiles"] }),
   });
 
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+  const renameVehicle = useMutation({
+    mutationFn: async (v: { id: string; name: string }) => {
+      await apiRequest("PATCH", `/api/profiles/${v.id}`, { vehicleName: v.name });
+    },
+    onSuccess: () => {
+      setRenaming(null);
+      queryClient.invalidateQueries({ queryKey: ["/api/profiles"] });
+    },
+  });
+
   return (
     <AppShell title="Account">
       <Card>
@@ -48,6 +59,29 @@ export default function AccountPage() {
               <ul className="mt-3 divide-y overflow-hidden rounded-xl border bg-card">
                 {profiles.map((profile) => {
                   const inUse = permits.some((p) => p.profileId === profile.id);
+                  if (renaming?.id === profile.id) {
+                    return (
+                      <li key={profile.id} className="px-4 py-3" data-testid={`vehicle-${profile.id}`}>
+                        <form
+                          noValidate
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const name = renaming.name.trim();
+                            if (name) renameVehicle.mutate({ id: profile.id, name });
+                          }}
+                        >
+                          <Field label="Name" htmlFor={`rename-${profile.id}`}>
+                            <input id={`rename-${profile.id}`} className={inputClass} maxLength={100} autoFocus value={renaming.name} onChange={(e) => setRenaming({ id: profile.id, name: e.target.value })} data-testid="input-rename-vehicle" />
+                          </Field>
+                          <div className="mt-3 flex gap-3">
+                            <Button type="submit" size="tap" className="flex-1" disabled={renameVehicle.isPending || !renaming.name.trim()} data-testid="button-save-vehicle-name">Save</Button>
+                            <Button type="button" size="tap" variant="outline" className="flex-1 bg-card" onClick={() => setRenaming(null)}>Cancel</Button>
+                          </div>
+                          {renameVehicle.isError && <InlineError>{errorMessage(renameVehicle.error)}</InlineError>}
+                        </form>
+                      </li>
+                    );
+                  }
                   return (
                     <li key={profile.id} className="flex items-center justify-between gap-3 px-4 py-3" data-testid={`vehicle-${profile.id}`}>
                       <span className="flex items-center gap-3">
@@ -60,11 +94,16 @@ export default function AccountPage() {
                           </span>
                         </span>
                       </span>
-                      {!inUse && (
-                        <Button variant="ghost" size="tap" className="px-3 text-destructive underline" disabled={removeVehicle.isPending} onClick={() => removeVehicle.mutate(profile.id)} aria-label={`Remove ${profile.vehicleName || "vehicle"}`} data-testid={`button-remove-vehicle-${profile.id}`}>
-                          Remove
+                      <span className="flex shrink-0 items-center">
+                        <Button variant="ghost" size="tap" className="px-3 underline" onClick={() => { renameVehicle.reset(); setRenaming({ id: profile.id, name: profile.vehicleName || "" }); }} aria-label={`Rename ${profile.vehicleName || "vehicle"}`} data-testid={`button-rename-vehicle-${profile.id}`}>
+                          Rename
                         </Button>
-                      )}
+                        {!inUse && (
+                          <Button variant="ghost" size="tap" className="px-3 text-destructive underline" disabled={removeVehicle.isPending} onClick={() => removeVehicle.mutate(profile.id)} aria-label={`Remove ${profile.vehicleName || "vehicle"}`} data-testid={`button-remove-vehicle-${profile.id}`}>
+                            Remove
+                          </Button>
+                        )}
+                      </span>
                     </li>
                   );
                 })}

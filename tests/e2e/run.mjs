@@ -399,8 +399,14 @@ async function main() {
     await tid("button-save-vehicle").click();
     await page.waitForURL("**/account");
     await page.getByText("Spare Trailer").waitFor();
-    await page.getByRole("button", { name: "Remove Spare Trailer" }).click();
-    await page.getByText("Spare Trailer").waitFor({ state: "detached" });
+    // Internal audit: a name can be corrected, including on a vehicle that has permits.
+    await page.getByRole("button", { name: "Rename Spare Trailer" }).click();
+    await tid("input-rename-vehicle").fill("Spare Trailer 2");
+    await tid("button-save-vehicle-name").click();
+    await page.getByText("Spare Trailer 2").waitFor();
+    check((await page.getByRole("button", { name: "Rename Sam's Tacos" }).count()) === 1, "a vehicle with permits must still be renamable");
+    await page.getByRole("button", { name: "Remove Spare Trailer 2" }).click();
+    await page.getByText("Spare Trailer 2").waitFor({ state: "detached" });
     check((await page.getByRole("button", { name: "Remove Sam's Tacos" }).count()) === 0, "vehicle with permits must not be removable here");
   });
 
